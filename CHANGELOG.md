@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-28
+
 ### Changed
 
 - Build the Browser decoder against released OpenJOC v0.21.0 (`d319bbf9f03b383de3c614ec89d182c54a3d15f5`). The extension still uses its existing stereo and binaural playback modes and bundles the registered D1 and D2 HRTF assets.
