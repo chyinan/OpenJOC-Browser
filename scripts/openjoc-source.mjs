@@ -11,7 +11,7 @@ export const OPENJOC_REPOSITORY = 'https://github.com/chyinan/OpenJOC.git';
 export const OPENJOC_RELEASE = Object.freeze(JSON.parse(readFileSync(new URL('./openjoc-source.json', import.meta.url), 'utf8')));
 const explicitPin = normalizeOpenjocSourcePin(process.env.OPENJOC_SOURCE_PIN);
 const explicitRef = process.env.OPENJOC_SOURCE_REF?.trim();
-export const OPENJOC_SOURCE_REF = explicitRef || `v${OPENJOC_RELEASE.version}`;
+export const OPENJOC_SOURCE_REF = explicitRef || OPENJOC_RELEASE.ref || `v${OPENJOC_RELEASE.version}`;
 export const OPENJOC_SOURCE_PIN = explicitPin
   ?? (explicitRef ? null : normalizeOpenjocSourcePin(OPENJOC_RELEASE.commit));
 export const OPENJOC_ARCHIVE_URL = OPENJOC_SOURCE_PIN === null
@@ -83,23 +83,19 @@ async function ensureCachedOpenjoc() {
     }
     return root;
   }
-  if (!existsSync(join(root, '.git')) && readArchivePin(root) !== OPENJOC_SOURCE_PIN) {
-    if (existsSync(root)) rmSync(assertOpenjocCacheChildPath(cacheRoot, root), {recursive: true, force: true});
-    mkdirSync(dirname(root), {recursive: true});
-    try {
-      run('git', ['clone', '--no-tags', '--depth', '1', '--single-branch', '--branch', OPENJOC_SOURCE_REF, OPENJOC_REPOSITORY, root], browserRoot);
-    } catch {
-      if (existsSync(root)) rmSync(assertOpenjocCacheChildPath(cacheRoot, root), {recursive: true, force: true});
-      console.warn('Git clone failed; fetching the same OpenJOC commit from its pinned GitHub archive');
-      await downloadPinnedArchive(root);
-    }
-  }
   if (readGitHead(root) === OPENJOC_SOURCE_PIN || readArchivePin(root) === OPENJOC_SOURCE_PIN) return root;
   try {
-    run('git', ['-C', root, 'fetch', '--no-tags', 'origin', OPENJOC_SOURCE_REF], browserRoot);
+    if (!existsSync(join(root, '.git'))) {
+      if (existsSync(root)) rmSync(assertOpenjocCacheChildPath(cacheRoot, root), {recursive: true, force: true});
+      mkdirSync(root, {recursive: true});
+      run('git', ['init', root], browserRoot);
+      run('git', ['-C', root, 'remote', 'add', 'origin', OPENJOC_REPOSITORY], browserRoot);
+    }
+    run('git', ['-C', root, 'fetch', '--no-tags', '--depth', '1', 'origin', OPENJOC_SOURCE_PIN], browserRoot);
     run('git', ['-C', root, 'checkout', '--detach', OPENJOC_SOURCE_PIN], browserRoot);
   } catch {
     rmSync(assertOpenjocCacheChildPath(cacheRoot, root), {recursive: true, force: true});
+    console.warn('Exact Git fetch failed; fetching the same OpenJOC commit from its pinned GitHub archive');
     await downloadPinnedArchive(root);
   }
   return root;

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-12
+
+### Changed
+
+- Bundle OpenJOC 0.21.1 development source at exact commit [`eb8b5f5`](https://github.com/chyinan/OpenJOC/commit/eb8b5f5bd6f2701ba79cb5797ffd9f32c3c7f279), including the merged cross-block EMDF compatibility fix. This is a pinned OpenJOC source snapshot, not a new upstream OpenJOC release.
+
+### Fixed
+
+- Decode observed-compatible E-AC-3 JOC streams whose EMDF container spans consecutive audio-block skip fields within one dependent syncframe. This is not an extension of strict ETSI conformance.
+- Keep a final WASM PCM frame available until consumed during flushing, and include the upstream E-AC-3 fixes for reused spectral-extension coordinates and AHT scalar bins.
+
 ## [0.2.1] - 2026-11-28
 
 ### Changed

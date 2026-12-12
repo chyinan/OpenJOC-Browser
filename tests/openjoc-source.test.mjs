@@ -47,13 +47,14 @@ function withSourceWorkspace(run) {
   try { run({browser, sibling, invoke}); } finally { rmSync(root, {recursive: true, force: true}); }
 }
 
-test('standalone defaults and both workflows share the reviewed release manifest', () => {
-  assert.equal(OPENJOC_RELEASE.version, '0.21.0');
-  assert.equal(OPENJOC_RELEASE.commit, 'd319bbf9f03b383de3c614ec89d182c54a3d15f5');
+test('standalone defaults and both workflows share the reviewed source manifest', () => {
+  assert.equal(OPENJOC_RELEASE.version, '0.21.1');
+  assert.equal(OPENJOC_RELEASE.ref, 'master');
+  assert.equal(OPENJOC_RELEASE.commit, 'eb8b5f5bd6f2701ba79cb5797ffd9f32c3c7f279');
   withSourceWorkspace(({invoke}) => {
     const result = invoke({}, false);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {pin: OPENJOC_RELEASE.commit, ref: 'v0.21.0'});
+    assert.deepEqual(JSON.parse(result.stdout), {pin: OPENJOC_RELEASE.commit, ref: 'master'});
     const development = invoke({OPENJOC_SOURCE_REF: 'master'}, false);
     assert.deepEqual(JSON.parse(development.stdout), {pin: null, ref: 'master'});
   });
@@ -62,6 +63,7 @@ test('standalone defaults and both workflows share the reviewed release manifest
     assert.match(workflow, /Get-Content scripts\/openjoc-source\.json/u);
     assert.match(workflow, /OPENJOC_SOURCE_PIN=\$\(\$source\.commit\)/u);
     assert.doesNotMatch(workflow, /vars\.OPENJOC_SOURCE_PIN/u);
+    assert.doesNotMatch(workflow, /OPENJOC_SOURCE_REF=/u);
   }
 });
 
