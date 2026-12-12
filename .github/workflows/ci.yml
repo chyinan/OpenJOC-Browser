@@ -27,12 +27,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      - name: Select the reviewed OpenJOC release
+      - name: Select the reviewed OpenJOC commit
         shell: pwsh
         run: |
           $source = Get-Content scripts/openjoc-source.json | ConvertFrom-Json
           "OPENJOC_SOURCE_PIN=$($source.commit)" >> $env:GITHUB_ENV
-          "OPENJOC_SOURCE_REF=v$($source.version)" >> $env:GITHUB_ENV
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
