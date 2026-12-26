@@ -33,6 +33,7 @@ type JocOverlayCallbacks = Readonly<{
   readonly onAlwaysEnabledChange: (enabled: boolean) => void;
   readonly onGainChange: (gainDb: number) => void;
   readonly onLanguageChange: (language: OverlayLanguage) => void;
+  readonly onCollapsedChange?: (collapsed: boolean) => void;
   readonly onReturnNative: () => void;
 }>;
 
@@ -45,6 +46,7 @@ export type JocOverlayController = Readonly<{
   readonly setHrtfLoadState: (state: 'importing' | 'failed' | null) => void;
   readonly setGainDb: (gainDb: number) => void;
   readonly setLanguage: (language: OverlayLanguage) => void;
+  readonly setCollapsed: (collapsed: boolean) => void;
   readonly setDebugSummary: (summary: string) => void;
   readonly setRequested: (isRequested: boolean) => void;
   readonly setStatus: (status: OverlayStatus | null) => void;
@@ -95,6 +97,7 @@ export function createJocOverlayController(callbacks: JocOverlayCallbacks): JocO
       dialnorm: state.dialnorm,
       gainDb: state.gainDb,
       alwaysEnabled: state.alwaysEnabled,
+      collapsed: state.collapsed,
       language: state.language,
       statusPhase: status?.phase ?? null,
       statusReason: status?.reason ?? null,
@@ -178,12 +181,18 @@ export function createJocOverlayController(callbacks: JocOverlayCallbacks): JocO
       case 'reset-gain':
         changeGain(0, null, true);
         return;
-      case 'collapse':
+      case 'collapse': {
+        const wasCollapsed = state.collapsed;
         transition({type: 'collapse'});
+        if (state.collapsed && !wasCollapsed) callbacks.onCollapsedChange?.(true);
         return;
-      case 'expand':
+      }
+      case 'expand': {
+        const wasCollapsed = state.collapsed;
         transition({type: 'expand'});
+        if (!state.collapsed && wasCollapsed) callbacks.onCollapsedChange?.(false);
         return;
+      }
       case 'open-diagnostics':
         transition({type: 'open-diagnostics'});
         return;
@@ -368,6 +377,10 @@ export function createJocOverlayController(callbacks: JocOverlayCallbacks): JocO
       // Keeps the current interface when an unknown value arrives from storage.
       if (!isOverlayLanguage(language) || state.language === language) return;
       transition({type: 'set-language', language});
+    },
+    setCollapsed(collapsed: boolean): void {
+      if (state.collapsed === collapsed) return;
+      transition({type: 'set-collapsed', collapsed});
     },
     setDebugSummary(summary: string): void {
       panel.dataset.debug = summary;

@@ -28,6 +28,7 @@ export type OverlayState = Readonly<{
   readonly dialnorm: DialnormMode;
   readonly gainDb: number;
   readonly alwaysEnabled: boolean;
+  readonly collapsed: boolean;
   readonly language: OverlayLanguage;
   readonly errorDetailsOpen: boolean;
   readonly hasJoc: boolean;
@@ -55,7 +56,8 @@ export type OverlayEvent =
   | Readonly<{readonly type: 'set-dialnorm'; readonly mode: DialnormMode}>
   | Readonly<{readonly type: 'set-gain'; readonly gainDb: number}>
   | Readonly<{readonly type: 'set-language'; readonly language: OverlayLanguage}>
-  | Readonly<{readonly type: 'set-always-enabled'; readonly enabled: boolean}>;
+  | Readonly<{readonly type: 'set-always-enabled'; readonly enabled: boolean}>
+  | Readonly<{readonly type: 'set-collapsed'; readonly collapsed: boolean}>;
 
 export type OverlayPlaybackPhase = 'disabled' | 'preparing' | 'ready' | 'active' | 'paused' | 'buffering' | 'error';
 
@@ -67,6 +69,7 @@ export function createOverlayState(): OverlayState {
     dialnorm: 'calibrated',
     gainDb: 0,
     alwaysEnabled: false,
+    collapsed: false,
     language: DEFAULT_OVERLAY_LANGUAGE,
     errorDetailsOpen: false,
     hasJoc: false,
@@ -76,7 +79,7 @@ export function createOverlayState(): OverlayState {
 
 /** Resets page/display lifecycle while preserving user-selected audio policy. */
 export function resetOverlayState(state: Readonly<OverlayState>): OverlayState {
-  return {...createOverlayState(), renderer: state.renderer, hrtf: state.hrtf, dialnorm: state.dialnorm, gainDb: state.gainDb, alwaysEnabled: state.alwaysEnabled, language: state.language};
+  return {...createOverlayState(), renderer: state.renderer, hrtf: state.hrtf, dialnorm: state.dialnorm, gainDb: state.gainDb, alwaysEnabled: state.alwaysEnabled, collapsed: state.collapsed, language: state.language};
 }
 
 export function overlayRendererLabel(renderer: OverlayRenderer): string {
@@ -102,15 +105,15 @@ export function advanceOverlayState(state: Readonly<OverlayState>, event: Overla
         ? {...state, mode: state.mode === 'active' || state.mode === 'collapsed' || state.mode === 'diagnostics' || state.mode === 'raw' ? state.mode : 'detected', detectionDismissed: false, errorDetailsOpen: false}
         : {...state, mode: 'nonjoc', errorDetailsOpen: false};
     case 'enable':
-      return state.hasJoc ? {...state, mode: 'active', detectionDismissed: false, errorDetailsOpen: false} : state;
+      return state.hasJoc ? {...state, mode: state.collapsed ? 'collapsed' : 'active', detectionDismissed: false, errorDetailsOpen: false} : state;
     case 'disable':
       return {...state, mode: state.hasJoc ? 'detected' : 'hidden', detectionDismissed: false, errorDetailsOpen: false};
     case 'collapse':
       return state.mode === 'active' || state.mode === 'diagnostics' || state.mode === 'raw'
-        ? {...state, mode: 'collapsed', errorDetailsOpen: false}
+        ? {...state, mode: 'collapsed', collapsed: true, errorDetailsOpen: false}
         : state;
     case 'expand':
-      return state.mode === 'collapsed' ? {...state, mode: 'active'} : state;
+      return state.mode === 'collapsed' ? {...state, mode: 'active', collapsed: false} : state;
     case 'open-diagnostics':
       return state.mode === 'active' ? {...state, mode: 'diagnostics', errorDetailsOpen: false} : state;
     case 'close-diagnostics':
@@ -141,6 +144,12 @@ export function advanceOverlayState(state: Readonly<OverlayState>, event: Overla
       return {...state, language: normalizeOverlayLanguage(event.language)};
     case 'set-always-enabled':
       return {...state, alwaysEnabled: event.enabled};
+    case 'set-collapsed': {
+      const nextMode = event.collapsed
+        ? (state.mode === 'active' || state.mode === 'diagnostics' || state.mode === 'raw' ? 'collapsed' : state.mode)
+        : (state.mode === 'collapsed' ? 'active' : state.mode);
+      return {...state, collapsed: event.collapsed, mode: nextMode};
+    }
   }
 }
 
