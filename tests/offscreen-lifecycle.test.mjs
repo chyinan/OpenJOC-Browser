@@ -388,3 +388,60 @@ test('a failed 403 page-context fallback advances to the next manifest mirror', 
     runtime.close();
   }
 });
+
+test('variable playback rates (0.5x, 1.5x, 3.0x) stay active and transition back to 1.0x', async () => {
+  const runtime = await createPlaybackRuntime({segments: 6});
+  try {
+    runtime.start(1, 'rate-switch');
+    await runtime.active('rate-switch');
+    for (const rate of [3.0, 1.0, 1.5, 0.5, 1.0]) {
+      const currentSamples = Math.round((runtime.workletStats.at(-1)?.currentAudioMediaSamples ?? 0));
+      runtime.dispatch({
+        target: 'offscreen',
+        type: 'clock',
+        tabId: 1,
+        generation: 1,
+        mediaTimeSamples: currentSamples,
+        paused: false,
+        buffering: false,
+        playbackRate: rate,
+        expectedDisplayTimeMs: null,
+      });
+      await new Promise(setImmediate);
+      assert.equal(runtime.messages.filter(message => message.phase === 'error').length, 0, `rate ${rate}x must not error`);
+      assert.equal(runtime.messages.at(-1)?.phase, 'active', `rate ${rate}x stays active`);
+    }
+    await waitFor(() => runtime.workletStats.some(stats => stats.playedQuantumCount > 0), 'worklet plays quanta across rate transitions');
+  } finally {
+    runtime.close();
+  }
+});
+
+for (const unsupportedRate of [0.25, 4.0]) {
+  test(`unsupported playback rate ${unsupportedRate}x fails cleanly with unsupported playback rate`, async () => {
+    const runtime = await createPlaybackRuntime();
+    try {
+      runtime.start(1, `bad-rate-${unsupportedRate}`);
+      await runtime.active(`bad-rate-${unsupportedRate}`);
+      runtime.dispatch({
+        target: 'offscreen',
+        type: 'clock',
+        tabId: 1,
+        generation: 1,
+        mediaTimeSamples: 0,
+        paused: false,
+        buffering: false,
+        playbackRate: unsupportedRate,
+        expectedDisplayTimeMs: null,
+      });
+      const errorStatus = await waitFor(
+        () => runtime.messages.find(message => message.requestId === `bad-rate-${unsupportedRate}` && message.phase === 'error'),
+        `${unsupportedRate}x error status`,
+        2_000,
+      );
+      assert.equal(errorStatus.reason, 'unsupported playback rate');
+    } finally {
+      runtime.close();
+    }
+  });
+}

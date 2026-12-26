@@ -14,7 +14,7 @@ export type WorkerCommand =
   | Readonly<{type: 'pause'; generation: number}>
   | Readonly<{type: 'resume'; generation: number}>
   | Readonly<{type: 'reset'; generation: number}>
-  | Readonly<{type: 'queue-stats'; generation: number; queuedAudioMs: number; acceptedSequence: number}>;
+  | Readonly<{type: 'queue-stats'; generation: number; queuedAudioMs: number; acceptedSequence: number; playbackRate?: number}>;
 
 export type DecoderWorkerStatus = Readonly<{
   readonly renderer: RendererMode;

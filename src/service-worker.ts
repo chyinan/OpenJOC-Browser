@@ -20,6 +20,7 @@ type BilibiliSession = {
   readonly videoTimeSamples: number;
   readonly paused: boolean;
   readonly buffering: boolean;
+  readonly playbackRate: number;
   readonly dialnorm: 'calibrated' | 'unity';
   readonly renderer: RendererMode;
   readonly hrtf: HrtfSelection;
@@ -170,7 +171,7 @@ function invalidateObservedSessions(observedSessions: ReadonlyArray<BilibiliSess
 
 async function sendSessionStart(session: BilibiliSession): Promise<void> {
   try {
-    await sendToOffscreen({target: 'offscreen', type: 'start', requestId: session.requestId, tabId: session.tabId, pageUrl: session.pageUrl, mediaKey: session.mediaKey, candidate: session.candidate, generation: session.generation, videoTimeSamples: session.videoTimeSamples, paused: session.paused, buffering: session.buffering, dialnorm: session.dialnorm, renderer: session.renderer, hrtf: session.hrtf, hrtfRevision: session.hrtfRevision, gainDb: session.gainDb});
+    await sendToOffscreen({target: 'offscreen', type: 'start', requestId: session.requestId, tabId: session.tabId, pageUrl: session.pageUrl, mediaKey: session.mediaKey, candidate: session.candidate, generation: session.generation, videoTimeSamples: session.videoTimeSamples, paused: session.paused, buffering: session.buffering, playbackRate: session.playbackRate, dialnorm: session.dialnorm, renderer: session.renderer, hrtf: session.hrtf, hrtfRevision: session.hrtfRevision, gainDb: session.gainDb});
   } catch (error: unknown) {
     const current = sessions.get(session.tabId);
     if (current?.requestId === session.requestId && current.generation === session.generation) {
@@ -235,7 +236,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       const generation = Math.max(message.generation, baseline?.started === true ? baseline.generation + 1 : baseline?.generation ?? 0);
       const selectedHrtf = normalizeHrtfSelection(message.hrtf);
       const selectedHrtfRevision = selectedHrtf === 'custom-sofa' ? message.hrtfRevision ?? null : null;
-      const next = {tabId, documentId, requestId: message.requestId, pageUrl: message.pageUrl, mediaKey: message.mediaKey, candidate, generation, videoTimeSamples: message.videoTimeSamples, paused: message.paused ?? false, buffering: message.buffering ?? false, dialnorm: message.dialnorm, renderer: message.renderer, hrtf: selectedHrtf, hrtfRevision: selectedHrtfRevision, gainDb: message.gainDb ?? 0, started: true};
+      const next = {tabId, documentId, requestId: message.requestId, pageUrl: message.pageUrl, mediaKey: message.mediaKey, candidate, generation, videoTimeSamples: message.videoTimeSamples, paused: message.paused ?? false, buffering: message.buffering ?? false, playbackRate: message.playbackRate ?? 1, dialnorm: message.dialnorm, renderer: message.renderer, hrtf: selectedHrtf, hrtfRevision: selectedHrtfRevision, gainDb: message.gainDb ?? 0, started: true};
       const priorSwitch = pendingHrtfSwitches.get(tabId);
       const fallback = priorSwitch?.fallback ?? baseline;
       const isHrtfOnlySwitch = previous?.started === true
@@ -293,7 +294,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       const hasSessionChanged = mediaSessionRestartRequired(baselineSnapshot, nextSnapshot);
       if (hasSessionChanged) pendingHrtfSwitches.delete(tabId);
       const generation = Math.max(message.generation, nextManifestGeneration(baselineSnapshot, nextSnapshot));
-      const next = {tabId, documentId, requestId: baseline?.requestId ?? crypto.randomUUID(), pageUrl: message.pageUrl, mediaKey: message.mediaKey, candidate, generation, videoTimeSamples: baseline?.videoTimeSamples ?? 0, paused: baseline?.paused ?? false, buffering: baseline?.buffering ?? false, dialnorm: baseline?.dialnorm ?? 'calibrated', renderer: baseline?.renderer ?? 'stereo', hrtf: baseline?.hrtf ?? DEFAULT_HRTF_PRESET, hrtfRevision: baseline?.hrtfRevision ?? null, gainDb: baseline?.gainDb ?? 0, started: baseline?.started ?? false};
+      const next = {tabId, documentId, requestId: baseline?.requestId ?? crypto.randomUUID(), pageUrl: message.pageUrl, mediaKey: message.mediaKey, candidate, generation, videoTimeSamples: baseline?.videoTimeSamples ?? 0, paused: baseline?.paused ?? false, buffering: baseline?.buffering ?? false, playbackRate: baseline?.playbackRate ?? 1, dialnorm: baseline?.dialnorm ?? 'calibrated', renderer: baseline?.renderer ?? 'stereo', hrtf: baseline?.hrtf ?? DEFAULT_HRTF_PRESET, hrtfRevision: baseline?.hrtfRevision ?? null, gainDb: baseline?.gainDb ?? 0, started: baseline?.started ?? false};
       sessions.set(tabId, next);
       if (baseline?.started === true && hasSessionChanged) await sendSessionStart(next);
       return;
@@ -328,7 +329,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       const session = sessions.get(tabId);
       if (session === undefined || !session.started || message.requestId !== session.requestId || message.generation < session.generation || mediaKeyEquals(message.mediaKey, session.mediaKey) === false) return;
       if (message.generation > session.generation) {
-        const restarted = {...session, generation: message.generation, videoTimeSamples: message.mediaTimeSamples};
+        const restarted = {...session, generation: message.generation, videoTimeSamples: message.mediaTimeSamples, playbackRate: message.playbackRate};
         sessions.set(tabId, restarted);
         await sendSessionStart(restarted);
         return;
@@ -336,7 +337,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       await sendToOffscreen({target: 'offscreen', type: 'clock', tabId, generation: message.generation, mediaTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate, expectedDisplayTimeMs: message.expectedDisplayTimeMs});
       const current = sessions.get(tabId);
       if (current === undefined || !current.started || current.requestId !== session.requestId || current.generation !== session.generation || mediaKeyEquals(current.mediaKey, session.mediaKey) === false) return;
-      sessions.set(tabId, {...current, videoTimeSamples: message.mediaTimeSamples});
+      sessions.set(tabId, {...current, videoTimeSamples: message.mediaTimeSamples, playbackRate: message.playbackRate});
       return;
     }
     case 'native-muted': {

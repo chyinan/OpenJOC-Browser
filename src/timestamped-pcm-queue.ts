@@ -88,23 +88,7 @@ export class TimestampedPcmQueue {
       throw new Error('timestamped PCM tolerance is invalid');
     }
     outputs.forEach((output) => output.fill(0));
-    const staleLimit = targetMediaSamples - toleranceSamples;
-    let discardedSamples = 0;
-    while (this.blocks.length > 0) {
-      const block = this.blocks[0];
-      if (block === undefined) break;
-      const blockMediaSamples = block.ptsSamples + this.currentBlockOffset;
-      if (blockMediaSamples >= staleLimit) break;
-      const available = block.samples.length / this.channels - this.currentBlockOffset;
-      const discard = Math.min(available, Math.max(0, staleLimit - blockMediaSamples));
-      this.currentBlockOffset += discard;
-      this.queuedSamples -= discard;
-      discardedSamples += discard;
-      if (this.currentBlockOffset === block.samples.length / this.channels) {
-        this.blocks.shift();
-        this.currentBlockOffset = 0;
-      }
-    }
+    const discardedSamples = this.trimBefore(targetMediaSamples - toleranceSamples);
     const head = this.blocks[0];
     if (head === undefined) {
       if (discardedSamples > 0) {
@@ -126,6 +110,65 @@ export class TimestampedPcmQueue {
       mediaSamples: headMediaSamples,
       discardedSamples,
     };
+  }
+
+  public trimBefore(minMediaSamples: number): number {
+    let discardedSamples = 0;
+    while (this.blocks.length > 0) {
+      const block = this.blocks[0];
+      if (block === undefined) break;
+      const blockMediaSamples = block.ptsSamples + this.currentBlockOffset;
+      if (blockMediaSamples >= minMediaSamples) break;
+      const available = block.samples.length / this.channels - this.currentBlockOffset;
+      const discard = Math.min(available, Math.max(0, minMediaSamples - blockMediaSamples));
+      this.currentBlockOffset += discard;
+      this.queuedSamples -= discard;
+      discardedSamples += discard;
+      if (this.currentBlockOffset === block.samples.length / this.channels) {
+        this.blocks.shift();
+        this.currentBlockOffset = 0;
+      }
+    }
+    return discardedSamples;
+  }
+
+  public readInterleaved(destination: Float32Array, maxFrames: number): Readonly<{frames: number; startPts: number | null}> {
+    const head = this.blocks[0];
+    if (head === undefined || maxFrames <= 0) {
+      return {frames: 0, startPts: null};
+    }
+    const startPts = head.ptsSamples + this.currentBlockOffset;
+    const limit = Math.min(maxFrames, Math.floor(destination.length / this.channels));
+    let copied = 0;
+    while (copied < limit) {
+      const block = this.blocks[0];
+      if (block === undefined) break;
+      const blockMediaSamples = block.ptsSamples + this.currentBlockOffset;
+      if (copied > 0 && blockMediaSamples !== startPts + copied) break;
+      const available = block.samples.length / this.channels - this.currentBlockOffset;
+      const count = Math.min(limit - copied, available);
+      const srcStart = this.currentBlockOffset * this.channels;
+      const dstStart = copied * this.channels;
+      const sampleCount = count * this.channels;
+      for (let i = 0; i < sampleCount; i += 1) {
+        destination[dstStart + i] = block.samples[srcStart + i] ?? 0;
+      }
+      copied += count;
+      this.currentBlockOffset += count;
+      this.queuedSamples -= count;
+      if (this.currentBlockOffset === block.samples.length / this.channels) {
+        this.blocks.shift();
+        this.currentBlockOffset = 0;
+      }
+    }
+    if (copied > 0) {
+      this.lastConsumedMediaSamples = startPts + copied;
+    }
+    return {frames: copied, startPts};
+  }
+
+  public recordUnderrun(): void {
+    this.underruns += 1;
   }
 
   public queuedAudioMs(): number {
