@@ -24,10 +24,22 @@ type MainBridgeManifest = Readonly<{
   readonly candidates: ReadonlyArray<MainBridgeCandidate>;
 }>;
 
+type ObservedManifestResource = {
+  readonly url: string;
+  readonly observedRouteKey: string;
+  readonly observedRouteVideo: string | null;
+  claimedRouteKey: string | null;
+  claimedRouteVideo: string | null;
+};
+
 const PAGE_ORIGIN = 'https://www.bilibili.com';
 const API_ORIGIN = 'https://api.bilibili.com';
 const BRIDGE_SOURCE = 'openjoc-bilibili';
 const AKAMAI_HOST_PATTERN = /^upos-[a-z0-9-]+\.akamaized\.net$/;
+const BV_XOR_CODE = 23442827791579n;
+const BV_MASK_CODE = 2251799813685247n;
+const BV_BASE = 58n;
+const BV_ALPHABET = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf';
 let lastManifestUrl: string | null = null;
 let lastPageManifestFingerprint: string | null = null;
 const initialRouteKey = pageRouteKey();
@@ -39,28 +51,64 @@ let initialEmbeddedFingerprint: string | null = null;
 let resolvedManifest: MainBridgeManifest | null = null;
 let pendingManifest: Readonly<{url: string; abort: AbortController}> | null = null;
 const knownMediaUrls = new Set<string>();
-const observedManifestUrls: Array<string> = [];
-const observedManifestUrlSet = new Set<string>();
+const observedManifestResources: Array<ObservedManifestResource> = [];
+const observedManifestUrlMap = new Map<string, ObservedManifestResource>();
 const MAX_OBSERVED_MANIFEST_URLS = 100;
 const bridgeTrace: Array<Readonly<Record<string, unknown>>> = [];
 
 function isManifestResourceUrl(value: string): boolean {
+  if (!value.includes('/x/player/')) return false;
   try {
     const url = new URL(value);
-    return url.origin === API_ORIGIN && url.pathname === '/x/player/wbi/playurl';
+    return url.origin === API_ORIGIN && (url.pathname === '/x/player/wbi/playurl' || url.pathname === '/x/player/playurl');
   } catch {
     return false;
   }
 }
 
-function rememberManifestResource(value: string): void {
-  if (!isManifestResourceUrl(value) || observedManifestUrlSet.has(value)) return;
-  observedManifestUrlSet.add(value);
-  observedManifestUrls.push(value);
-  if (observedManifestUrls.length > MAX_OBSERVED_MANIFEST_URLS) {
-    const removed = observedManifestUrls.shift();
-    if (removed !== undefined) observedManifestUrlSet.delete(removed);
+function routeVideoFromUrl(url: URL): string | null {
+  return url.pathname.match(/^\/video\/([^/]+)/)?.[1] ?? null;
+}
+
+function bvToAid(bvid: string): string | null {
+  if (!/^BV1[0-9A-Za-z]{9}$/.test(bvid)) return null;
+  const chars = [...bvid];
+  [chars[3], chars[9]] = [chars[9]!, chars[3]!];
+  [chars[4], chars[7]] = [chars[7]!, chars[4]!];
+  let value = 0n;
+  for (const char of chars.slice(3)) {
+    const digit = BV_ALPHABET.indexOf(char);
+    if (digit < 0) return null;
+    value = value * BV_BASE + BigInt(digit);
   }
+  const aid = (value & BV_MASK_CODE) ^ BV_XOR_CODE;
+  return aid > 0n ? aid.toString() : null;
+}
+
+function rememberManifestResource(value: string): boolean {
+  if (!isManifestResourceUrl(value) || observedManifestUrlMap.has(value)) return false;
+  const currentUrl = new URL(location.href);
+  const entry: ObservedManifestResource = {
+    url: value,
+    observedRouteKey: pageRouteKey(),
+    observedRouteVideo: routeVideoFromUrl(currentUrl),
+    claimedRouteKey: null,
+    claimedRouteVideo: null,
+  };
+  observedManifestUrlMap.set(value, entry);
+  observedManifestResources.push(entry);
+  if (observedManifestResources.length > MAX_OBSERVED_MANIFEST_URLS) {
+    const removed = observedManifestResources.shift();
+    if (removed !== undefined) observedManifestUrlMap.delete(removed.url);
+  }
+  return true;
+}
+
+function claimObservedManifestResource(value: string, routeKey: string, routeVideo: string | null): void {
+  const entry = observedManifestUrlMap.get(value);
+  if (entry === undefined || routeVideo === null || entry.claimedRouteVideo !== null) return;
+  entry.claimedRouteKey = routeKey;
+  entry.claimedRouteVideo = routeVideo;
 }
 
 function describePlayurlResources(names: ReadonlyArray<string>, identity: MainBridgePageState | null): Array<Readonly<Record<string, unknown>>> {
@@ -74,7 +122,7 @@ function describePlayurlResources(names: ReadonlyArray<string>, identity: MainBr
         bvid: url.searchParams.get('bvid'),
         aid: url.searchParams.get('avid') ?? url.searchParams.get('aid'),
         cid: url.searchParams.get('cid'),
-        isCurrentPlayurl: url.pathname === '/x/player/wbi/playurl',
+        isCurrentPlayurl: url.pathname === '/x/player/wbi/playurl' || url.pathname === '/x/player/playurl',
         matchesPageIdentity: identity !== null && isCurrentManifestUrl(name, identity),
       });
       if (result.length >= 20) break;
@@ -94,8 +142,12 @@ function observeManifestResources(): void {
   if (typeof PerformanceObserver === 'undefined') return;
   try {
     const observer = new PerformanceObserver((list): void => {
-      list.getEntries().forEach((entry) => rememberManifestResource(entry.name));
+      let addedManifest = false;
+      list.getEntries().forEach((entry) => {
+        if (rememberManifestResource(entry.name)) addedManifest = true;
+      });
       updateBridgeDebug('resource-observed', {observedBatchSize: list.getEntries().length});
+      if (addedManifest) scan();
     });
     observer.observe({type: 'resource', buffered: true});
   } catch {
@@ -130,8 +182,8 @@ function updateBridgeDebug(event: string, details: Readonly<Record<string, unkno
     canCaptureBootstrap,
     resourceCount: performance.getEntriesByType('resource').length,
     playurlResources: recentPlayurlResources(identity),
-    observedManifestResourceCount: observedManifestUrls.length,
-    cachedPlayurlResources: describePlayurlResources(observedManifestUrls, identity),
+    observedManifestResourceCount: observedManifestResources.length,
+    cachedPlayurlResources: describePlayurlResources(observedManifestResources.map((entry) => entry.url), identity),
     lastMeaningfulEvent: bridgeTrace.at(-1)?.event ?? null,
     knownMediaUrlCount: knownMediaUrls.size,
     event,
@@ -179,19 +231,78 @@ function mediaKey(identity: MainBridgePageState | null): string | null {
   return identity === null ? null : `${identity.bvid}:${identity.aid}:${identity.cid}`;
 }
 
-function requestIdentityForRoute(routeVideo: string | null): MainBridgePageState | null {
+function routeMatchesVideo(routeVideo: string | null, bvid: string | null, aid: string | null): boolean {
+  if (routeVideo === null) return false;
+  if (bvid !== null && routeVideo === bvid) return true;
+  return aid !== null && routeVideo.toLowerCase() === `av${aid}`;
+}
+
+function seasonEpisodeState(
+  root: Record<string, unknown> | null,
+  videoData: Record<string, unknown> | null,
+  routeVideo: string | null,
+  part: number,
+): MainBridgePageState | null {
+  if (routeVideo === null) return null;
+  const sectionContainers = [
+    record(property(videoData, 'ugc_season')),
+    record(property(root, 'sectionsInfo')),
+  ];
+  for (const container of sectionContainers) {
+    for (const rawSection of arrayValue(property(container, 'sections'))) {
+      const section = record(rawSection);
+      for (const rawEpisode of arrayValue(property(section, 'episodes'))) {
+        const episode = record(rawEpisode);
+        const arc = record(property(episode, 'arc'));
+        const bvid = stringValue(property(episode, 'bvid'), property(arc, 'bvid'));
+        const aid = identifierValue(property(episode, 'aid'), property(arc, 'aid'));
+        if (!routeMatchesVideo(routeVideo, bvid, aid)) continue;
+        const pages = arrayValue(property(episode, 'pages'));
+        const selectedPage = record(pages[part - 1]);
+        const singlePage = record(property(episode, 'page'));
+        const firstPartCid = identifierValue(property(record(pages[0]), 'cid'), identifierValue(property(singlePage, 'cid'), property(episode, 'cid')));
+        if (part > 1 && identifierValue(property(selectedPage, 'cid'), null) === null) {
+          return requestIdentityForRoute(routeVideo, firstPartCid);
+        }
+        const cid = identifierValue(property(selectedPage, 'cid'), firstPartCid);
+        if (bvid !== null && aid !== null && cid !== null) return {bvid, aid, cid};
+      }
+    }
+  }
+  return null;
+}
+
+function requestIdentityForRoute(routeVideo: string | null, knownFirstPartCid: string | null = null): MainBridgePageState | null {
+  if (routeVideo === null) return null;
+  performance.getEntriesByType('resource').forEach((resource) => rememberManifestResource(resource.name));
+  const currentRouteKey = pageRouteKey();
   const currentPart = new URL(location.href).searchParams.get('p') ?? '1';
-  for (const resource of performance.getEntriesByType('resource').slice().reverse()) {
+  const currentPartNumber = Number(currentPart);
+  const routeAid = routeVideo.toLowerCase().startsWith('av') ? routeVideo.slice(2) : bvToAid(routeVideo);
+  for (const entry of observedManifestResources.slice().reverse()) {
     try {
-      const url = new URL(resource.name);
-      // Without matching page state, a CID alone cannot prove which part is selected.
-      if (url.searchParams.get('p') !== currentPart) continue;
-      const bvid = url.searchParams.get('bvid');
-      const aid = url.searchParams.get('avid') ?? url.searchParams.get('aid');
+      const url = new URL(entry.url);
+      const resourcePart = url.searchParams.get('p');
+      if (resourcePart !== null && resourcePart !== currentPart) continue;
+      const rawBvid = url.searchParams.get('bvid');
+      const rawAid = url.searchParams.get('avid') ?? url.searchParams.get('aid');
       const cid = url.searchParams.get('cid');
-      if (!nonEmptyString(bvid) || !nonEmptyString(aid) || !nonEmptyString(cid)) continue;
+      if (!nonEmptyString(cid)) continue;
+      const matchesBvid = nonEmptyString(rawBvid) && rawBvid === routeVideo;
+      const matchesAid = nonEmptyString(rawAid) && (routeVideo.toLowerCase() === `av${rawAid}` || (rawBvid === null && routeAid === rawAid));
+      if (!matchesBvid && !matchesAid) continue;
+      if (resourcePart === null) {
+        if (knownFirstPartCid !== null && Number.isSafeInteger(currentPartNumber) && currentPartNumber > 1 && cid === knownFirstPartCid) {
+          continue;
+        }
+        const associatedVideo = entry.claimedRouteVideo ?? entry.observedRouteVideo;
+        const associatedRouteKey = entry.claimedRouteKey ?? entry.observedRouteKey;
+        if (associatedVideo === routeVideo && associatedRouteKey !== currentRouteKey) continue;
+      }
+      const bvid = nonEmptyString(rawBvid) ? rawBvid : routeVideo;
+      const aid = nonEmptyString(rawAid) ? rawAid : (routeAid ?? bvid);
       const identity = {bvid, aid, cid};
-      if ((routeVideo === bvid || routeVideo === `av${aid}`) && isCurrentManifestUrl(resource.name, identity)) return identity;
+      if (isCurrentManifestUrl(entry.url, identity)) return identity;
     } catch {
       // Ignore non-playurl resource names.
     }
@@ -206,13 +317,16 @@ function pageState(): MainBridgePageState | null {
   const bvid = stringValue(property(videoData, 'bvid'), property(root, 'bvid'));
   const aid = identifierValue(property(videoData, 'aid'), property(root, 'aid'));
   const pageUrl = new URL(location.href);
-  const routeVideo = pageUrl.pathname.match(/^\/video\/([^/]+)/)?.[1] ?? null;
-  if (routeVideo !== bvid && routeVideo !== `av${aid}`) return requestIdentityForRoute(routeVideo);
+  const routeVideo = routeVideoFromUrl(pageUrl);
   const part = Number(pageUrl.searchParams.get('p') ?? '1');
-  const selectedPage = Number.isSafeInteger(part) && part > 0 ? record(arrayValue(property(videoData, 'pages'))[part - 1]) : null;
   if (!Number.isSafeInteger(part) || part < 1) return null;
-  if (part > 1 && identifierValue(property(selectedPage, 'cid'), null) === null) return requestIdentityForRoute(routeVideo);
-  const cid = identifierValue(property(selectedPage, 'cid'), identifierValue(property(videoData, 'cid'), property(root, 'cid')));
+  if (!routeMatchesVideo(routeVideo, bvid, aid)) {
+    return seasonEpisodeState(root, videoData, routeVideo, part) ?? requestIdentityForRoute(routeVideo);
+  }
+  const selectedPage = record(arrayValue(property(videoData, 'pages'))[part - 1]);
+  const firstPartCid = identifierValue(property(videoData, 'cid'), property(root, 'cid'));
+  if (part > 1 && identifierValue(property(selectedPage, 'cid'), null) === null) return requestIdentityForRoute(routeVideo, firstPartCid);
+  const cid = identifierValue(property(selectedPage, 'cid'), firstPartCid);
   return bvid !== null && aid !== null && cid !== null ? {bvid, aid, cid} : null;
 }
 
@@ -223,8 +337,8 @@ function pagePlayinfo(): unknown {
 
 function manifestUrl(identity: MainBridgePageState): string | null {
   performance.getEntriesByType('resource').forEach((resource) => rememberManifestResource(resource.name));
-  const entry = observedManifestUrls.slice().reverse().find((name) => isCurrentManifestUrl(name, identity));
-  return entry ?? null;
+  const entry = observedManifestResources.slice().reverse().find((resource) => isCurrentManifestUrl(resource.url, identity));
+  return entry?.url ?? null;
 }
 
 function emit(message: Readonly<Record<string, unknown>>): void {
@@ -417,7 +531,9 @@ function scan(force = false): void {
   }
   const bootstrap = currentBootstrap(identity);
   const next = manifestUrl(identity);
-  if (next !== null && (force || next !== lastManifestUrl)) {
+  if (next !== null) claimObservedManifestResource(next, routeKey, routeVideoFromUrl(new URL(location.href)));
+  const alreadyResolvedCurrentUrl = next !== null && next === lastManifestUrl && resolvedManifest !== null && isCurrentManifest(resolvedManifest);
+  if (next !== null && !alreadyResolvedCurrentUrl && (force || next !== lastManifestUrl)) {
     lastManifestUrl = next;
     updateBridgeDebug('scan-found-playurl', {force, url: next, identity: identityKey});
     void fetchManifest(next, identity);

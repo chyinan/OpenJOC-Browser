@@ -124,3 +124,88 @@ test('a stale unavailable message from a previous same-page video cannot hide th
   assert.equal(sent.filter(message => message.type === 'manifest').at(-1)?.mediaKey.bvid, 'BVC', 'the old manifest must not replace the current media identity');
   assert.equal(manifestStates.at(-1), true, 'the current JOC manifest must remain visible after an old unavailable event');
 });
+
+async function createContentPage(initialHref, sendMessage) {
+  const timers = [];
+  const clearedIntervals = [];
+  const pageListeners = [];
+  const posted = [];
+  const requestedStates = [];
+  const videoListeners = new Map();
+  const location = {href: initialHref};
+  let preferencesRestored = false;
+  const video = {
+    paused: false, seeking: false, muted: false, defaultMuted: false, volume: 1,
+    currentTime: 0, readyState: 4, playbackRate: 1, clientWidth: 1280, clientHeight: 720, dataset: {},
+    addEventListener(name, listener) {videoListeners.set(name, listener);},
+  };
+  const pageWindow = {
+    addEventListener(_name, listener) {pageListeners.push(listener);},
+    postMessage(message) {posted.push(message);},
+    setInterval(callback) {timers.push(callback); return timers.length;},
+    clearInterval(id) {clearedIntervals.push(id);},
+  };
+  const runtime = createSourceRuntime({
+    window: pageWindow, location, performance: {now: () => 0}, console: {info() {}},
+    document: {visibilityState: 'visible', querySelectorAll: () => [video], addEventListener() {}},
+    chrome: {
+      runtime: {id: 'test', onMessage: {addListener() {}}, sendMessage},
+      storage: {local: {async get() {return {alwaysEnableOpenJoc: true};}, async set() {}}},
+    },
+  }, {
+    'joc-overlay-controller.js': {createJocOverlayController: () => ({
+      reset() {}, setManifest() {}, setStatus() {}, setAlwaysEnabled() {preferencesRestored = true;}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setDebugSummary() {},
+      setRequested(value) {requestedStates.push(value);}, toggleManually() {},
+    })},
+  });
+  await runtime.load('bilibili-content.js');
+  await waitFor(() => preferencesRestored, 'playback preferences to restore');
+  return {
+    location, timers, clearedIntervals, posted, requestedStates, videoListeners,
+    sendManifest(id, pageUrl) {
+      const data = {
+        source: 'openjoc-bilibili', type: 'manifest', pageOrigin: 'https://www.bilibili.com', pageUrl,
+        mediaKey: {bvid: `BV${id}`, aid: id, cid: id},
+        candidates: [{id: 'dolby', source: 'dolby', codecs: 'ec-3', mimeType: 'audio/mp4', bandwidth: 1000000, baseUrl: `https://media.bilivideo.com/${id.toLowerCase()}.m4s`, backupUrls: []}],
+      };
+      for (const listener of pageListeners) listener({source: pageWindow, origin: 'https://www.bilibili.com', data});
+    },
+  };
+}
+
+test('SPA query-parameter cleanup does not reset playback and early next-video manifests survive the next clock tick', async () => {
+  const sent = [];
+  const page = await createContentPage('https://www.bilibili.com/video/BVA/?spm_id_from=333.788', async (message) => {sent.push(message);});
+  page.sendManifest('A', 'https://www.bilibili.com/video/BVA/?spm_id_from=333.788');
+  assert.equal(page.requestedStates.at(-1), true);
+
+  page.location.href = 'https://www.bilibili.com/video/BVA/?vd_source=clean';
+  page.timers[0]();
+  assert.equal(page.requestedStates.at(-1), true);
+  assert.equal(sent.filter(message => message.type === 'disable').length, 0);
+
+  page.location.href = 'https://www.bilibili.com/video/BVB/?spm_id_from=playlist';
+  page.sendManifest('B', 'https://www.bilibili.com/video/BVB/');
+  assert.equal(sent.filter(message => message.type === 'start' && message.mediaKey.bvid === 'BVB').length, 1);
+  page.timers[0]();
+  assert.equal(page.requestedStates.at(-1), true);
+  assert.equal(sent.filter(message => message.type === 'disable' && message.mediaKey.bvid === 'BVB').length, 0);
+});
+
+test('synchronous extension context invalidation cleanly stops timers and releases native audio', async () => {
+  let invalidate = false;
+  const page = await createContentPage('https://www.bilibili.com/video/BVA/', () => {
+    if (invalidate) throw new Error('Extension context invalidated.');
+    return Promise.resolve(undefined);
+  });
+  page.sendManifest('A', 'https://www.bilibili.com/video/BVA/');
+  assert.equal(page.requestedStates.at(-1), true);
+
+  page.videoListeners.get('play')?.();
+  assert.ok(page.posted.some(message => message.type === 'take-audio-control'));
+  invalidate = true;
+  assert.doesNotThrow(() => {for (const timer of page.timers) timer();});
+  assert.ok(page.clearedIntervals.includes(1));
+  assert.equal(page.requestedStates.at(-1), false);
+  assert.ok(page.posted.some(message => message.type === 'release-audio-control'));
+});

@@ -95,7 +95,7 @@ async function fetchRange(
   try {
     const response = await fetchImpl(options.url, {
       method: 'GET',
-      credentials: 'include',
+      credentials: 'omit',
       headers: {Range: `bytes=${start}-${end}`},
       referrer: options.pageUrl,
       referrerPolicy: 'no-referrer-when-downgrade',
