@@ -52,9 +52,26 @@ function waitForWake(): Promise<void> {
   });
 }
 
+let yieldChannel: MessageChannel | null = null;
+let yieldResolvers: Array<() => void> = [];
+
 function yieldToWorkerEventLoop(): Promise<void> {
+  if (typeof MessageChannel === 'undefined') {
+    return new Promise<void>((resolve) => {
+      workerScope.setTimeout(resolve, 0);
+    });
+  }
+  if (yieldChannel === null) {
+    yieldChannel = new MessageChannel();
+    yieldChannel.port1.onmessage = (): void => {
+      const pending = yieldResolvers;
+      yieldResolvers = [];
+      for (const resolve of pending) resolve();
+    };
+  }
   return new Promise<void>((resolve) => {
-    workerScope.setTimeout(resolve, 0);
+    yieldResolvers.push(resolve);
+    yieldChannel?.port2.postMessage(null);
   });
 }
 

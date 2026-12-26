@@ -1,10 +1,12 @@
 // pattern: Imperative Shell
 
 import {PcmQueue} from './audio-queue.js';
-import {TimestampedPcmQueue} from './timestamped-pcm-queue.js';
+import {TimestampedPcmQueue, type TimestampedReadResult} from './timestamped-pcm-queue.js';
 import {advanceMediaTimeSamples} from './video-clock-estimate.js';
 import {accumulateAudioLevel, averageAudioLevelDb, createAudioLevelAccumulator, type AudioLevelAccumulator} from './audio-level.js';
 import {OUTPUT_GAIN_MAX_AMPLITUDE} from './output-gain.js';
+
+const DECLICK_RAMP_FRAMES = 64;
 
 type ProcessorMessage =
   | Readonly<{type: 'pcm'; generation: number; sequence: number; buffer: ArrayBuffer; ptsSamples: number | null}>
@@ -56,6 +58,8 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
   private playedQuantumCount = 0;
   private silentQuantumCount = 0;
   private lastTimestampedReadType: ProcessorStats['lastTimestampedReadType'] = null;
+  private lastTimestampedSamples = new Float32Array(2);
+  private wasTimestampedAudible = false;
 
   public constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -147,12 +151,15 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
     }
     this.lastProcessWallTimeMs = processWallTimeMs;
     const output = outputs[0];
+    let timestampedReadResult: TimestampedReadResult | null = null;
+    const hasTimestampedPcm = this.timestampedQueue.currentMediaSamples() !== null || this.masterMediaSamples !== null;
+    const isTimestampedPath = hasTimestampedPcm || this.wasTimestampedAudible;
     if (output !== undefined && this.isArmed && !this.isPaused && !this.isBuffering) {
-      const hasTimestampedPcm = this.timestampedQueue.currentMediaSamples() !== null || this.masterMediaSamples !== null;
       if (!hasTimestampedPcm && this.isEndOfStream && this.queue.queuedAudioMs() === 0) {
         output.forEach((channel) => channel.fill(0));
       } else if (hasTimestampedPcm) {
         const result = this.timestampedQueue.readForMasterClock(output, this.masterMediaSamples ?? 0, 2_400, this.isEndOfStream);
+        timestampedReadResult = result;
         if (result.type === 'trim') this.resyncCount += 1;
         this.lastTimestampedReadType = result.type;
         if (result.type === 'wait' || result.mediaSamples === null) this.silentQuantumCount += 1;
@@ -172,6 +179,12 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
           }
         }
       }
+    }
+    if (output !== undefined && isTimestampedPath) {
+      const readResult = this.isArmed && !this.isPaused && !this.isBuffering ? timestampedReadResult : null;
+      this.applyTimestampedDeclick(output, readResult);
+    }
+    if (output !== undefined && this.isArmed && !this.isPaused && !this.isBuffering) {
       this.audioLevelAccumulator = accumulateAudioLevel(this.audioLevelAccumulator, output);
       const channelCount = Math.max(1, output.length);
       if (this.audioLevelAccumulator.sampleCount >= sampleRate * channelCount) {
@@ -185,6 +198,42 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
       this.postStats();
     }
     return true;
+  }
+
+  private applyTimestampedDeclick(output: Array<Float32Array>, readResult: TimestampedReadResult | null): void {
+    const isAudible = readResult !== null && readResult.type !== 'wait' && readResult.mediaSamples !== null;
+    if (isAudible) {
+      if (!this.wasTimestampedAudible || readResult.type === 'trim') {
+        for (let ch = 0; ch < output.length; ch += 1) {
+          const channel = output[ch];
+          if (channel === undefined) continue;
+          const ramp = Math.min(DECLICK_RAMP_FRAMES, channel.length);
+          const prev = this.lastTimestampedSamples[ch] ?? 0;
+          for (let i = 0; i < ramp; i += 1) {
+            const alpha = i / ramp;
+            channel[i] = prev * (1 - alpha) + (channel[i] ?? 0) * alpha;
+          }
+        }
+      }
+      if (this.lastTimestampedSamples.length < output.length) this.lastTimestampedSamples = new Float32Array(output.length);
+      for (let ch = 0; ch < output.length; ch += 1) {
+        const channel = output[ch];
+        this.lastTimestampedSamples[ch] = channel === undefined ? 0 : (channel[channel.length - 1] ?? 0);
+      }
+      this.wasTimestampedAudible = true;
+      return;
+    }
+    if (this.wasTimestampedAudible) {
+      for (let ch = 0; ch < output.length; ch += 1) {
+        const channel = output[ch];
+        if (channel === undefined) continue;
+        const ramp = Math.min(DECLICK_RAMP_FRAMES, channel.length);
+        const prev = this.lastTimestampedSamples[ch] ?? 0;
+        for (let i = 0; i < ramp; i += 1) channel[i] = prev * (ramp - i) / (ramp + 1);
+      }
+    }
+    this.lastTimestampedSamples.fill(0);
+    this.wasTimestampedAudible = false;
   }
 
   private postStats(): void {

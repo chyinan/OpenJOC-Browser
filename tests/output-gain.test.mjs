@@ -75,6 +75,79 @@ test('zero-dB default preserves PCM and the loudness meter measures post-gain ou
   assert.ok(Math.abs(stats.at(-1).averageDb - 20 * Math.log10(0.5)) < 1e-5);
 });
 
+test('timestamped worklet applies de-click micro-fades on start, trim, buffering, wait, and reset', async () => {
+  let Processor;
+  const runtime = createSourceRuntime({
+    sampleRate: 48000,
+    AudioWorkletProcessor: class {constructor() {this.port = {onmessage: null, postMessage() {}}; }},
+    registerProcessor(_name, constructor) {Processor = constructor;},
+  });
+  await runtime.load('pcm-processor.js');
+
+  const createArmed = (samples) => {
+    const processor = new Processor();
+    processor.port.onmessage({data: {type: 'reset', generation: 1}});
+    processor.port.onmessage({data: {type: 'arm', generation: 1}});
+    processor.port.onmessage({data: {type: 'clock', generation: 1, mediaTimeSamples: 0, paused: false, buffering: false}});
+    processor.port.onmessage({data: {type: 'pcm', generation: 1, sequence: 1, buffer: samples.buffer, ptsSamples: 0}});
+    return processor;
+  };
+  const render = (processor) => {
+    const output = [new Float32Array(128), new Float32Array(128)];
+    processor.process([], [output], {outputGain: new Float32Array([1])});
+    return output;
+  };
+
+  const startProc = createArmed(new Float32Array(256 * 2).fill(0.5));
+  const startOut = render(startProc);
+  for (const ch of startOut) {
+    assert.equal(ch[0], 0);
+    assert.ok(Math.abs(ch[32] - 0.25) < 1e-6);
+    assert.ok(Math.abs(ch[63] - 0.5 * 63 / 64) < 1e-6);
+    assert.equal(ch[64], 0.5);
+    assert.equal(ch[127], 0.5);
+  }
+  assert.ok(render(startProc).every(ch => ch.every(sample => sample === 0.5)));
+
+  const trimProc = createArmed(new Float32Array(128 * 2).fill(0.5));
+  assert.equal(render(trimProc)[0][127], 0.5);
+  trimProc.port.onmessage({data: {type: 'pcm', generation: 1, sequence: 2, buffer: new Float32Array(4096 * 2).fill(-0.5).buffer, ptsSamples: 128}});
+  trimProc.port.onmessage({data: {type: 'clock', generation: 1, mediaTimeSamples: 3000, paused: false, buffering: false}});
+  for (const ch of render(trimProc)) {
+    assert.equal(ch[0], 0.5);
+    assert.ok(Math.abs(ch[32]) < 1e-6);
+    assert.equal(ch[64], -0.5);
+    assert.equal(ch[127], -0.5);
+  }
+
+  trimProc.port.onmessage({data: {type: 'clock', generation: 1, mediaTimeSamples: 3128, paused: false, buffering: true}});
+  for (const ch of render(trimProc)) {
+    assert.ok(Math.abs(ch[0] - (-0.5 * 64 / 65)) < 1e-6);
+    assert.ok(Math.abs(ch[63] - (-0.5 * 1 / 65)) < 1e-6);
+    assert.equal(ch[64], 0);
+    assert.equal(ch[127], 0);
+  }
+
+  const waitProc = createArmed(new Float32Array(128 * 2).fill(0.5));
+  assert.equal(render(waitProc)[0][127], 0.5);
+  waitProc.port.onmessage({data: {type: 'pcm', generation: 1, sequence: 2, buffer: new Float32Array(128 * 2).fill(0.5).buffer, ptsSamples: 5000}});
+  waitProc.port.onmessage({data: {type: 'clock', generation: 1, mediaTimeSamples: 128, paused: false, buffering: false}});
+  for (const ch of render(waitProc)) {
+    assert.ok(Math.abs(ch[0] - (0.5 * 64 / 65)) < 1e-6);
+    assert.equal(ch[64], 0);
+  }
+
+  const resetProc = createArmed(new Float32Array(256 * 2).fill(0.5));
+  assert.equal(render(resetProc)[0][127], 0.5);
+  resetProc.port.onmessage({data: {type: 'reset', generation: 2}});
+  for (const ch of render(resetProc)) {
+    assert.ok(Math.abs(ch[0] - (0.5 * 64 / 65)) < 1e-6);
+    assert.ok(Math.abs(ch[63] - (0.5 * 1 / 65)) < 1e-6);
+    assert.equal(ch[64], 0);
+    assert.equal(ch[127], 0);
+  }
+});
+
 test('gain changed during a queued startup is applied to that request and stale tab controls are ignored', async () => {
   const playback = await createPlaybackRuntime();
   try {
