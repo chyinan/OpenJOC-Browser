@@ -682,3 +682,36 @@ test('custom output gain updates live with smoothing and no decoder restart, the
     assert.equal(reset.uiGainDb, 0);
   } finally {extension.close();}
 });
+
+test('seeking while paused re-binds volume and mute controls to the new generation without waiting for play', async () => {
+  const extension = await createExtension();
+  try {
+    const page = await extension.page('paused-seek-document');
+    page.manifest();
+    page.enable();
+    await page.active();
+
+    page.video.paused = true;
+    page.event('pause');
+    page.tick();
+    await new Promise(setImmediate);
+
+    page.video.seeking = true;
+    page.video.currentTime = 3;
+    page.event('seeking');
+    page.tick();
+    page.video.seeking = false;
+    page.event('seeked');
+    page.tick();
+
+    await waitFor(() => extension.messages.some(message => message.target === 'offscreen' && message.type === 'start' && message.generation >= 2), 'paused seek start message');
+
+    page.video.volume = 0.4;
+    page.event('volumechange');
+    await waitFor(() => Math.abs(extension.outputGain - 0.4) < 1e-9, 'volume update applies after paused seek without waiting for play');
+
+    page.video.muted = true;
+    page.event('volumechange');
+    await waitFor(() => extension.outputGain === 0, 'mute update applies after paused seek without waiting for play');
+  } finally {extension.close();}
+});

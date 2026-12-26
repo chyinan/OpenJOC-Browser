@@ -264,7 +264,7 @@ export async function createPlaybackRuntime(options = {}) {
         pageUrl: `https://www.bilibili.com/video/BV${media}/`,
         mediaKey: {bvid: `BV${media}`, aid: media, cid: media},
         candidate: playbackState.candidate ?? candidate,
-        videoTimeSamples: 0, paused: playbackState.paused ?? false, buffering: playbackState.buffering ?? false,
+        videoTimeSamples: playbackState.videoTimeSamples ?? 0, paused: playbackState.paused ?? false, buffering: playbackState.buffering ?? false,
         dialnorm: 'unity', renderer: playbackState.renderer ?? 'stereo',
         ...(playbackState.hrtf === undefined ? {} : {hrtf: playbackState.hrtf}),
       };
