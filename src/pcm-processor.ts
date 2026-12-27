@@ -6,7 +6,7 @@ import {advanceMediaTimeSamples} from './video-clock-estimate.js';
 import {accumulateAudioLevel, averageAudioLevelDb, createAudioLevelAccumulator, type AudioLevelAccumulator} from './audio-level.js';
 import {OUTPUT_GAIN_MAX_AMPLITUDE} from './output-gain.js';
 
-const DECLICK_RAMP_FRAMES = 64;
+const DECLICK_RAMP_FRAMES = 128;
 
 type ProcessorMessage =
   | Readonly<{type: 'pcm'; generation: number; sequence: number; buffer: ArrayBuffer; ptsSamples: number | null}>
@@ -60,6 +60,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
   private lastTimestampedReadType: ProcessorStats['lastTimestampedReadType'] = null;
   private lastTimestampedSamples = new Float32Array(2);
   private wasTimestampedAudible = false;
+  private needsDiscontinuityRamp = false;
 
   public constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -88,6 +89,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
         this.playedQuantumCount = 0;
         this.silentQuantumCount = 0;
         this.lastTimestampedReadType = null;
+        this.needsDiscontinuityRamp = true;
         this.postStats();
         return;
       }
@@ -203,19 +205,22 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
   private applyTimestampedDeclick(output: Array<Float32Array>, readResult: TimestampedReadResult | null): void {
     const isAudible = readResult !== null && readResult.type !== 'wait' && readResult.mediaSamples !== null;
     if (isAudible) {
-      if (!this.wasTimestampedAudible || readResult.type === 'trim') {
+      if (!this.wasTimestampedAudible || readResult.type === 'trim' || this.needsDiscontinuityRamp) {
         for (let ch = 0; ch < output.length; ch += 1) {
           const channel = output[ch];
           if (channel === undefined) continue;
           const ramp = Math.min(DECLICK_RAMP_FRAMES, channel.length);
           const prev = this.lastTimestampedSamples[ch] ?? 0;
           for (let i = 0; i < ramp; i += 1) {
-            const alpha = i / ramp;
+            const alpha = 0.5 * (1 - Math.cos(Math.PI * i / ramp));
             channel[i] = prev * (1 - alpha) + (channel[i] ?? 0) * alpha;
           }
         }
       }
-      if (this.lastTimestampedSamples.length < output.length) this.lastTimestampedSamples = new Float32Array(output.length);
+      this.needsDiscontinuityRamp = false;
+      if (this.lastTimestampedSamples.length < output.length) {
+        this.lastTimestampedSamples = new Float32Array(output.length);
+      }
       for (let ch = 0; ch < output.length; ch += 1) {
         const channel = output[ch];
         this.lastTimestampedSamples[ch] = channel === undefined ? 0 : (channel[channel.length - 1] ?? 0);
@@ -229,11 +234,14 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
         if (channel === undefined) continue;
         const ramp = Math.min(DECLICK_RAMP_FRAMES, channel.length);
         const prev = this.lastTimestampedSamples[ch] ?? 0;
-        for (let i = 0; i < ramp; i += 1) channel[i] = prev * (ramp - i) / (ramp + 1);
+        for (let i = 0; i < ramp; i += 1) {
+          channel[i] = prev * 0.5 * (1 + Math.cos(Math.PI * (i + 1) / (ramp + 1)));
+        }
       }
     }
     this.lastTimestampedSamples.fill(0);
     this.wasTimestampedAudible = false;
+    this.needsDiscontinuityRamp = false;
   }
 
   private postStats(): void {

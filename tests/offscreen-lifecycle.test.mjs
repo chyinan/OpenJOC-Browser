@@ -452,3 +452,59 @@ test('a failed 403 page-context fallback advances to the next manifest mirror', 
     runtime.close();
   }
 });
+
+test('mid-segment seek reuses index and AudioContext, drops preroll PCM, and starts near target PTS', async () => {
+  let indexRequests = 0;
+  let suspendCalls = 0;
+  const runtime = await createPlaybackRuntime({
+    segments: 2,
+    accessUnitsPerSegment: 192,
+    onFetchIndex() {
+      indexRequests += 1;
+    },
+    onAudioContextSuspend() {
+      suspendCalls += 1;
+    },
+  });
+  try {
+    runtime.start(1, 'initial-play');
+    await runtime.active('initial-play');
+    assert.equal(indexRequests, 1);
+
+    const targetSamples = 3 * 48_000;
+    const pcmBeforeSeek = runtime.pcmMessages.length;
+    runtime.start(2, 'mid-seek', 'A', 1, {videoTimeSamples: targetSamples});
+    const seekActive = await runtime.active('mid-seek');
+
+    assert.equal(indexRequests, 1, 'same-video seek must reuse the cached CMAF index');
+    assert.equal(suspendCalls, 0, 'same-video seek must not suspend the shared AudioContext');
+    assert.equal(runtime.messages.some(message => message.requestId === 'mid-seek' && message.phase === 'ready'), false, 'same-video seek must not force a redundant ready round-trip');
+    const firstSeekPcm = runtime.pcmMessages.slice(pcmBeforeSeek).find(message => message.ptsSamples !== null);
+    assert.ok(firstSeekPcm !== undefined, 'seek must emit timestamped PCM');
+    assert.ok(firstSeekPcm.ptsSamples + 1536 > targetSamples, `first seek PCM block must reach target PTS (got pts=${firstSeekPcm.ptsSamples}, target=${targetSamples})`);
+    assert.ok(seekActive.metrics.driftMs === null || Math.abs(seekActive.metrics.driftMs) < 150, `seek drift should start near zero instead of -3000ms (got ${seekActive.metrics.driftMs})`);
+  } finally {
+    runtime.close();
+  }
+});
+
+test('rapid consecutive seeks before confirmation still reuse the cached CMAF index', async () => {
+  let indexRequests = 0;
+  const runtime = await createPlaybackRuntime({
+    segments: 2,
+    accessUnitsPerSegment: 192,
+    onFetchIndex() {
+      indexRequests += 1;
+    },
+  });
+  try {
+    runtime.start(1, 'rapid-initial');
+    await runtime.active('rapid-initial');
+    runtime.start(2, 'rapid-seek-1', 'A', 1, {videoTimeSamples: 2 * 48_000});
+    runtime.start(3, 'rapid-seek-2', 'A', 1, {videoTimeSamples: 4 * 48_000});
+    await runtime.active('rapid-seek-2');
+    assert.equal(indexRequests, 1, 'rapid consecutive seeks must reuse the cached CMAF index');
+  } finally {
+    runtime.close();
+  }
+});

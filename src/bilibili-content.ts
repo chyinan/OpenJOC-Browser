@@ -428,6 +428,7 @@ function dispatchStartRequest(): boolean {
   traceLifecycle('start-attempt', {attempt: startHandshake.attempts, videoTimeSamples: Math.max(0, Math.round(currentVideo.currentTime * SAMPLE_RATE))});
   send({target: 'background', type: 'start', requestId: activeStartRequestId, pageUrl: location.href, mediaKey: manifest.mediaKey, candidates: manifest.candidates, generation: videoGeneration, videoTimeSamples: Math.max(0, Math.round(currentVideo.currentTime * SAMPLE_RATE)), paused: currentVideo.paused, buffering: currentVideo.readyState < 3, dialnorm: dialnormMode, renderer: rendererMode, hrtf: hrtfPreset, hrtfRevision: hrtfPreset === 'custom-sofa' ? customSofaSha256 : null, gainDb: outputGainDb});
   emitClock();
+  if (nativeControl !== null && nativeControl.video === currentVideo) suppressNativeAudio();
   return true;
 }
 

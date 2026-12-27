@@ -2,7 +2,7 @@
 
 import {fetchCmafIndex, fetchCmafSegment, type CmafIndexSession} from './cmaf-fetcher.js';
 import {parseCmafFragment, type CmafSample, type CmafSegmentReference} from './cmaf-transport.js';
-import {selectCmafSegmentWindow} from './cmaf-window.js';
+import {selectCmafSegmentWindow, sliceCmafSamplesForTarget} from './cmaf-window.js';
 import {isRuntimeMessage, type MediaKey, type PlaybackMetrics, type RuntimeMessage} from './extension-protocol.js';
 import {sanitizeMediaUrl} from './media-url-policy.js';
 import {createDriftMetrics, recordDriftSample, resumeAudioPhase, shouldResyncForAudioLead, shouldResyncForVideoLag, type DriftMetrics} from './sync-state.js';
@@ -61,6 +61,7 @@ type Session = {
   isNativeMuted: boolean;
   activationPending: boolean;
   isJocConfirmed: boolean;
+  isIndexConfirmed: boolean;
   isPaused: boolean;
   isBuffering: boolean;
   phase: 'preparing' | 'ready' | 'active' | 'paused' | 'buffering';
@@ -379,6 +380,7 @@ function handleWorkerMessage(message: WorkerMessage): void {
     resolveDecoderProgress(message.status);
     if (message.status.profile !== null && message.status.profile.length > 0) {
       session.isJocConfirmed = true;
+      session.isIndexConfirmed = true;
       session.stage = 'streaming';
       if (session.preparationTimer !== null) {
         window.clearTimeout(session.preparationTimer);
@@ -421,11 +423,29 @@ async function pumpSegments(session: Session): Promise<void> {
       session.index = fetchedSegment.session;
       const samples = fetchedSegment.samples;
       const previousAccessUnits = latestDecoderStatus?.decodedAccessUnits ?? 0;
-      for (const sample of samples) {
-        if (!isCurrentSession(session)) return;
+      const sliced = firstSample && session.request.videoTimeSamples > 0
+        ? sliceCmafSamplesForTarget(samples, session.request.videoTimeSamples)
+        : {samples, prerollCount: 0};
+      for (let sampleIndex = 0; sampleIndex < sliced.samples.length; sampleIndex += 1) {
+        const sample = sliced.samples[sampleIndex];
+        if (sample === undefined || !isCurrentSession(session)) return;
         session.stage = 'decoding';
         const buffer = sample.bytes.slice().buffer;
-        decoderWorker.postMessage({type: 'decode-cmaf-sample', generation: session.audioGeneration, bytes: buffer, ptsSamples: sample.ptsSamples, discontinuity: firstSample, preroll: firstSample, dialnorm: session.request.dialnorm, renderer: session.request.renderer, hrtf: session.request.hrtf, hrtfRevision: session.request.hrtfRevision} satisfies WorkerCommand, [buffer]);
+        const isDiscontinuity = firstSample;
+        const isPreroll = firstSample || sampleIndex < sliced.prerollCount;
+        decoderWorker.postMessage({
+          type: 'decode-cmaf-sample',
+          generation: session.audioGeneration,
+          bytes: buffer,
+          ptsSamples: sample.ptsSamples,
+          discontinuity: isDiscontinuity,
+          preroll: isPreroll,
+          ...(isDiscontinuity && session.request.videoTimeSamples > 0 ? {discardBeforePtsSamples: session.request.videoTimeSamples} : {}),
+          dialnorm: session.request.dialnorm,
+          renderer: session.request.renderer,
+          hrtf: session.request.hrtf,
+          hrtfRevision: session.request.hrtfRevision,
+        } satisfies WorkerCommand, [buffer]);
         firstSample = false;
       }
       await waitForDecoderProgress(session, previousAccessUnits);
@@ -554,10 +574,10 @@ async function startSession(request: StartRequest, token: number): Promise<void>
   const previous = currentSession;
   const isSamePlaybackSession = previous !== null
     && previous.request.tabId === request.tabId
-    && previous.request.generation === request.generation
+    && request.generation >= previous.request.generation
     && mediaKeyEquals(previous.request.mediaKey, request.mediaKey);
   const reusableIndex = isSamePlaybackSession
-    && previous?.isJocConfirmed === true
+    && (previous?.isJocConfirmed === true || previous?.isIndexConfirmed === true)
     && previous.index !== null
     && previous.request.pageUrl === request.pageUrl
     && previous.request.candidate.id === request.candidate.id
@@ -580,7 +600,7 @@ async function startSession(request: StartRequest, token: number): Promise<void>
     suspendAudio: !isSamePlaybackSession,
   });
   if (token !== latestStartToken || pendingStart?.token !== token) return;
-  const session: Session = {request, audioGeneration: ++lastAudioGeneration, abort: new AbortController(), gainDb: pendingStart.gainDb, playerVolume: preservedPlayerState?.playerVolume ?? 1, playerMuted: preservedPlayerState?.playerMuted ?? false, index: reusableIndex, nextReferenceIndex: 0, windowEndSamples: request.videoTimeSamples, isStreaming: false, isNativeMuted: preservedPlayerState?.isNativeMuted ?? false, activationPending: preservedPlayerState?.activationPending ?? false, isJocConfirmed: false, isPaused: request.paused, isBuffering: request.buffering, phase: request.buffering ? 'buffering' : request.paused ? 'paused' : 'preparing', stage: 'starting-audio', preparationTimer: null};
+  const session: Session = {request, audioGeneration: ++lastAudioGeneration, abort: new AbortController(), gainDb: pendingStart.gainDb, playerVolume: preservedPlayerState?.playerVolume ?? 1, playerMuted: preservedPlayerState?.playerMuted ?? false, index: reusableIndex, nextReferenceIndex: 0, windowEndSamples: request.videoTimeSamples, isStreaming: false, isNativeMuted: preservedPlayerState?.isNativeMuted ?? false, activationPending: preservedPlayerState?.activationPending ?? false, isJocConfirmed: false, isIndexConfirmed: reusableIndex !== null, isPaused: request.paused, isBuffering: request.buffering, phase: request.buffering ? 'buffering' : request.paused ? 'paused' : 'preparing', stage: 'starting-audio', preparationTimer: null};
   currentSession = session;
   resetPreparationTimer(session, PREPARATION_TIMEOUT_MS);
   latestVideoMediaSamples = request.videoTimeSamples;
