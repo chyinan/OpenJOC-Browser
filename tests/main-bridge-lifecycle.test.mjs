@@ -45,6 +45,7 @@ async function createBridge(options = {}) {
       resources = nextResources;
     },
     changeRouteOnly(id) {location.href = `https://www.bilibili.com/video/BV${id}/`;},
+    setHref(href) {location.href = href;},
     setResources(values) {resources = values;},
     emitResource(name) {resourceObserver?.({getEntries: () => [{name}]});},
     setPart(part) {location.href = `${location.href.split('?')[0]}?p=${part}`;},
@@ -320,4 +321,43 @@ test('repeated manifest requests on an already-resolved playurl republish withou
   await new Promise(setImmediate);
   assert.equal(bridge.fetched.length, fetchCountAfterInitial, 'must not redundantly refetch the same resolved playurl');
   assert.equal(bridge.emitted.filter(message => message.type === 'manifest').length, emittedCountAfterInitial + 1, 'must immediately republish the resolved manifest');
+});
+
+test('list pages (/list/ml* and /list/watchlater) discover playurl manifests and detect item switches', async () => {
+  const bridge = await createBridge({hasPayload: false});
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/list-ml.m4s'}]}}}})));
+  bridge.setHref('https://www.bilibili.com/list/ml1483993156?oid=170001&bvid=BV17x411w7KC');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&avid=170001&cid=501');
+  await new Promise(setImmediate);
+  const ml = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BV17x411w7KC');
+  assert.equal(ml?.mediaKey.cid, '501');
+  assert.equal(ml?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/list-ml.m4s');
+
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/list-wl-1.m4s'}]}}}})));
+  bridge.setHref('https://www.bilibili.com/list/watchlater?watchlater_cfg=%7B%22viewed%22%3A0%7D&oid=455017605&bvid=BV1Q541167Qg');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1Q541167Qg&avid=455017605&cid=502');
+  await new Promise(setImmediate);
+  const wl1 = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BV1Q541167Qg');
+  assert.equal(wl1?.mediaKey.cid, '502');
+
+  // Switch item on the exact same /list/watchlater pathname with only oid query param and bvid-only playurl.
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/list-wl-2.m4s'}]}}}})));
+  bridge.setHref('https://www.bilibili.com/list/watchlater?oid=170001');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=503');
+  await new Promise(setImmediate);
+  const wl2 = bridge.emitted.filter(message => message.type === 'manifest' && message.mediaKey.cid === '503').at(-1);
+  assert.equal(wl2?.mediaKey.bvid, 'BV17x411w7KC');
+  assert.equal(wl2?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/list-wl-2.m4s');
+});
+
+test('bare /list/watchlater URL without bvid or oid falls back to observed playurl resource', async () => {
+  const bridge = await createBridge({hasPayload: false});
+  bridge.page.__INITIAL_STATE__ = {};
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/bare-wl.m4s'}]}}}})));
+  bridge.setHref('https://www.bilibili.com/list/watchlater');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=601');
+  await new Promise(setImmediate);
+  const bare = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.cid === '601');
+  assert.equal(bare?.mediaKey.bvid, 'BV17x411w7KC');
+  assert.equal(bare?.mediaKey.aid, '170001');
 });

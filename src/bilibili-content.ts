@@ -207,7 +207,17 @@ function pageRouteKey(value: string): string {
   try {
     const url = new URL(value);
     if (url.origin !== PAGE_ORIGIN) return value;
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}:p=${url.searchParams.get('p') ?? '1'}`;
+    const pathname = url.pathname.replace(/\/+$/, '');
+    const part = url.searchParams.get('p') ?? '1';
+    if (pathname.startsWith('/list/')) {
+      const bvid = url.searchParams.get('bvid');
+      const oid = url.searchParams.get('oid');
+      const item = isString(bvid) && bvid.length > 0
+        ? bvid
+        : (isString(oid) && /^\d+$/.test(oid) ? `av${oid}` : '');
+      return `${url.origin}${pathname}:v=${item}:p=${part}`;
+    }
+    return `${url.origin}${pathname}:p=${part}`;
   } catch {
     return value;
   }

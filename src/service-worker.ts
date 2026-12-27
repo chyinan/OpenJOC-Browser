@@ -72,7 +72,8 @@ let customSofaCommitTail: Promise<void> = Promise.resolve();
 function isBilibiliVideoPage(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.origin === 'https://www.bilibili.com' && url.pathname.startsWith('/video/');
+    return url.origin === 'https://www.bilibili.com'
+      && (url.pathname.startsWith('/video/') || (url.pathname.startsWith('/list/') && url.pathname.length > '/list/'.length));
   } catch {
     return false;
   }

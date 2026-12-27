@@ -578,3 +578,25 @@ test('a delayed clock restart cannot replace a later explicit seek', async () =>
   await new Promise(setImmediate);
   assert.deepEqual(bg.sent.filter(m => m.type === 'start').map(m => m.generation), [1, 3]);
 });
+
+test('accepts manifest and start from /list/* playback pages and rejects non-playback pages', async () => {
+  const bg = await createBackground();
+  bg.activate('list-doc');
+  const candidate = {id: 'dolby', source: 'dolby', codecs: 'ec-3', mimeType: 'audio/mp4', bandwidth: 1000000, baseUrl: 'https://media.bilivideo.com/audio.m4s', backupUrls: []};
+
+  const mlUrl = 'https://www.bilibili.com/list/ml1483993156?oid=117740069198199&bvid=BV1kVCgzxELg';
+  const wlUrl = 'https://www.bilibili.com/list/watchlater?watchlater_cfg=%7B%22viewed%22%3A0%7D&oid=117692874955058&bvid=BV1mL1MzPE9x';
+
+  bg.dispatch({...startMessage(1, 'ml-start', 'ML'), pageUrl: mlUrl}, 'list-doc');
+  await waitFor(() => bg.sent.some(m => m.type === 'start' && m.requestId === 'ml-start'), 'ml list start');
+
+  bg.dispatch({target: 'background', type: 'manifest', pageUrl: wlUrl, mediaKey: {bvid: 'BVWL', aid: 'WL', cid: 'WL'}, candidates: [candidate], generation: 2}, 'list-doc');
+  bg.dispatch({...startMessage(2, 'wl-start', 'WL'), pageUrl: wlUrl}, 'list-doc');
+  await waitFor(() => bg.sent.some(m => m.type === 'start' && m.requestId === 'wl-start'), 'watchlater start');
+
+  const acceptedCount = bg.sent.filter(m => m.type === 'start').length;
+  bg.dispatch({...startMessage(3, 'home-reject', 'H'), pageUrl: 'https://www.bilibili.com/'}, 'list-doc');
+  bg.dispatch({...startMessage(4, 'bare-list-reject', 'L'), pageUrl: 'https://www.bilibili.com/list/'}, 'list-doc');
+  await new Promise(setImmediate);
+  assert.equal(bg.sent.filter(m => m.type === 'start').length, acceptedCount);
+});
