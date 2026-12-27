@@ -260,3 +260,85 @@ for (const recovery of ['audio lead', 'video lag']) {
     });
   }
 }
+
+test('WSOLA commits only played media, ramps across seeks and rejects stale PCM', async () => {
+  const {Processor} = await processorWithConstantPcm();
+  for (const rate of [0.5, 0.75, 1.25, 1.5, 2, 3]) {
+    const p = new Processor();
+    const send = (generation, type, props = {}) => p.port.onmessage({data: {type, generation, ...props}});
+    const clock = (gen, mediaTimeSamples, playbackRate, buffering = false) =>
+      send(gen, 'clock', {mediaTimeSamples, playbackRate, paused: false, buffering});
+    const render = () => {
+      const out = [new Float32Array(128), new Float32Array(128)];
+      p.process([], [out]);
+      assert.deepEqual(out[0], out[1]);
+      return out[0];
+    };
+    const start = (gen, pts, level) => {
+      send(gen, 'reset');
+      send(gen, 'arm');
+      clock(gen, pts, rate);
+      for (let n = 0; n < 20; n++) {
+        send(gen, 'pcm', {sequence: n + 1, ptsSamples: pts + n * 1536, buffer: new Float32Array(3072).fill(level).buffer});
+      }
+    };
+    start(1, 0, 0.5);
+    const first = render();
+    assert.equal(first[0], 0);
+    assert.equal(first[64], 0.25);
+    for (let n = 1; n < 32; n++) assert.ok(render().every(v => v === 0.5));
+    const now = 4096 * rate;
+    assert.equal(p.timestampedQueue.currentMediaSamples(), now);
+    clock(1, now, 1);
+    assert.ok(render().every(v => v === 0.5));
+    send(2, 'reset');
+    start(3, 96000, -0.5);
+    send(2, 'pcm', {sequence: 99, ptsSamples: 0, buffer: new Float32Array(3072).fill(1).buffer});
+    clock(2, 0, 1);
+    const fade = render();
+    assert.equal(fade[0], 0.5);
+    assert.ok(Math.abs(fade[64]) < 1e-6 && fade[127] < -0.499);
+    clock(3, 96000 + 128 * rate, rate, true);
+    const tail = render();
+    assert.ok(tail[0] < -0.499 && Math.abs(tail[127]) < 0.001);
+    assert.ok(render().every(v => v === 0));
+    clock(3, 96000 + 128 * rate, rate);
+    assert.equal(render()[64], -0.25);
+  }
+});
+
+test('stereo-linked stretching keeps the broadband interaural delay peak', async () => {
+  const {Processor} = await processorWithConstantPcm();
+  const samples = new Float32Array(96000);
+  let seed = 123;
+  for (let i = 0; i < 48000; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    samples[2 * i] = seed / 4294967296 - 0.5;
+    if (i >= 17) samples[2 * i + 1] = 0.6 * samples[2 * (i - 17)];
+  }
+  for (const playbackRate of [0.5, 1.5, 3]) {
+    const p = new Processor();
+    const send = (type, props = {}) => p.port.onmessage({data: {type, generation: 1, ...props}});
+    send('reset');
+    send('arm');
+    send('clock', {mediaTimeSamples: 0, paused: false, buffering: false, playbackRate});
+    send('pcm', {ptsSamples: 0, buffer: samples.buffer, sequence: 1});
+    const l = new Float32Array(12800);
+    const r = new Float32Array(l.length);
+    for (let i = 0; i < l.length; i += 128) p.process([], [[l.subarray(i, i+128), r.subarray(i, i+128)]]);
+    let peak = -Infinity;
+    let lag = null;
+    for (let d = -32; d <= 32; d++) {
+      let xy = 0, xx = 0, yy = 0;
+      for (let i = 512; i < l.length - 32; i++) {
+        xy += l[i] * r[i+d];
+        xx += l[i] ** 2;
+        yy += r[i+d] ** 2;
+      }
+      const corr = xy / Math.sqrt(xx * yy);
+      if (corr > peak) {peak = corr; lag = d;}
+    }
+    assert.equal(lag, 17);
+    assert.ok(peak > 0.98);
+  }
+});

@@ -547,3 +547,34 @@ test('a delayed running clock cannot arrive after a newer paused clock', async (
   await waitFor(() => background.sent.filter(m => m.type === 'clock').length === 2, 'both clocks to reach offscreen');
   assert.equal(background.sent.filter(m => m.type === 'clock').at(-1)?.paused, true);
 });
+
+test('a paused rate-changing generation bump carries the latest clock state', async () => {
+  const bg = await createBackground();
+  const start = startMessage(1, 'paused-rate');
+  bg.activate('doc');
+  bg.dispatch(start, 'doc');
+  await waitFor(() => bg.sent.some(m => m.type === 'start'), 'initial start');
+  bg.dispatch({...start, type: 'video-clock', generation: 2, mediaTimeSamples: 144000,
+    paused: true, buffering: true, playbackRate: 3, expectedDisplayTimeMs: null}, 'doc');
+  const next = await waitFor(() => bg.sent.find(m => m.type === 'start' && m.generation === 2), 'seek start');
+  assert.deepEqual([next.paused, next.buffering, next.playbackRate], [true, true, 3]);
+});
+
+test('a delayed clock restart cannot replace a later explicit seek', async () => {
+  let unblock;
+  let calls = 0;
+  const bg = await createBackground({getContexts: () => ++calls === 2
+    ? new Promise(resolve => {unblock = resolve;}) : [{}]});
+  const start = startMessage(1, 'original');
+  bg.activate('doc');
+  bg.dispatch(start, 'doc');
+  await waitFor(() => bg.sent.some(m => m.type === 'start'), 'initial start');
+  bg.dispatch({...start, type: 'video-clock', generation: 2, mediaTimeSamples: 144000,
+    paused: false, buffering: false, playbackRate: 3, expectedDisplayTimeMs: null}, 'doc');
+  await waitFor(() => unblock, 'restart queued');
+  bg.dispatch(startMessage(3, 'latest'), 'doc');
+  await waitFor(() => bg.sent.some(m => m.requestId === 'latest'), 'newer start');
+  unblock([{}]);
+  await new Promise(setImmediate);
+  assert.deepEqual(bg.sent.filter(m => m.type === 'start').map(m => m.generation), [1, 3]);
+});

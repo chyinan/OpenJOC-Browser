@@ -43,6 +43,16 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
   private readonly queue: PcmQueue;
   private readonly timestampedQueue: TimestampedPcmQueue;
   private readonly wsola = new StereoWsolaStretcher();
+  private previewFrames = 0;
+  private fractionalFrames = 0;
+
+  private resetStretch(): void {
+    this.wsola.reset();
+    this.previewFrames = 0;
+    this.fractionalFrames = 0;
+    this.needsDiscontinuityRamp = true;
+  }
+
   private readonly wsolaTransferBuffer = new Float32Array(2048 * 2);
   private audioLevelAccumulator: AudioLevelAccumulator = createAudioLevelAccumulator();
   private averageDb: number | null = null;
@@ -79,7 +89,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
         this.generation = event.data.generation;
         this.queue.reset();
         this.timestampedQueue.reset();
-        this.wsola.reset();
+        this.resetStretch();
         this.audioLevelAccumulator = createAudioLevelAccumulator();
         this.averageDb = null;
         this.acceptedSequence = 0;
@@ -123,7 +133,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
         this.isBuffering = event.data.buffering;
         if (event.data.playbackRate !== undefined && event.data.playbackRate !== this.playbackRate) {
           this.playbackRate = event.data.playbackRate;
-          this.wsola.reset();
+          this.resetStretch();
         }
         this.postStats();
         return;
@@ -148,7 +158,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
         this.postStats();
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'AudioWorklet PCM queue failed';
-        this.port.postMessage({type: 'error', message});
+        this.port.postMessage({type: 'error', generation: this.generation, message});
       }
     };
   }
@@ -166,7 +176,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
     }
     this.lastProcessWallTimeMs = processWallTimeMs;
     const output = outputs[0];
-    let timestampedReadResult: TimestampedReadResult | null = null;
+    let audibleRead: TimestampedReadResult['type'] | null = null;
     const hasTimestampedPcm = this.timestampedQueue.currentMediaSamples() !== null || this.masterMediaSamples !== null;
     const isTimestampedPath = hasTimestampedPcm || this.wasTimestampedAudible;
     if (output !== undefined && this.isArmed && !this.isPaused && !this.isBuffering) {
@@ -175,14 +185,14 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
       } else if (hasTimestampedPcm) {
         if (this.playbackRate === 1) {
           const result = this.timestampedQueue.readForMasterClock(output, this.masterMediaSamples ?? 0, 2_400, this.isEndOfStream);
-          timestampedReadResult = result;
+          if (result.mediaSamples !== null && result.type !== 'wait') audibleRead = result.type;
           if (result.type === 'trim') this.resyncCount += 1;
           this.lastTimestampedReadType = result.type;
-          timestampedReadResult = result;
+          if (result.mediaSamples !== null && result.type !== 'wait') audibleRead = result.type;
           if (result.type === 'wait' || result.mediaSamples === null) this.silentQuantumCount += 1;
           else this.playedQuantumCount += 1;
         } else {
-          this.processVariableRate(output);
+          audibleRead = this.processVariableRate(output);
         }
       } else {
         this.queue.read(output, this.isEndOfStream);
@@ -201,8 +211,7 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
       }
     }
     if (output !== undefined && isTimestampedPath) {
-      const readResult = this.isArmed && !this.isPaused && !this.isBuffering ? timestampedReadResult : null;
-      this.applyTimestampedDeclick(output, readResult);
+      this.applyTimestampedDeclick(output, audibleRead);
     }
     if (output !== undefined && this.isArmed && !this.isPaused && !this.isBuffering) {
       this.audioLevelAccumulator = accumulateAudioLevel(this.audioLevelAccumulator, output);
@@ -222,10 +231,9 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
     return true;
   }
 
-  private applyTimestampedDeclick(output: Array<Float32Array>, readResult: TimestampedReadResult | null): void {
-    const isAudible = readResult !== null && readResult.type !== 'wait' && readResult.mediaSamples !== null;
-    if (isAudible) {
-      if (!this.wasTimestampedAudible || readResult.type === 'trim' || this.needsDiscontinuityRamp) {
+  private applyTimestampedDeclick(output: Array<Float32Array>, readResult: TimestampedReadResult['type'] | null): void {
+    if (readResult !== null) {
+      if (!this.wasTimestampedAudible || readResult === 'trim' || this.needsDiscontinuityRamp) {
         for (let ch = 0; ch < output.length; ch += 1) {
           const channel = output[ch];
           if (channel === undefined) continue;
@@ -264,43 +272,50 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
     this.needsDiscontinuityRamp = false;
   }
 
-  private processVariableRate(output: ReadonlyArray<Float32Array>): void {
+  private processVariableRate(output: ReadonlyArray<Float32Array>): TimestampedReadResult['type'] | null {
     const frameCount = output[0]?.length ?? 0;
     const targetMediaSamples = this.masterMediaSamples ?? 0;
     const toleranceSamples = Math.round(2_400 * Math.max(1, this.playbackRate));
     const discarded = this.timestampedQueue.trimBefore(Math.max(0, targetMediaSamples - toleranceSamples));
     if (discarded > 0) {
       this.resyncCount += 1;
-      this.wsola.reset();
+      this.resetStretch();
     }
     const headMediaSamples = this.wsola.currentMediaSamples() ?? this.timestampedQueue.currentMediaSamples();
     if (headMediaSamples !== null && headMediaSamples > targetMediaSamples + toleranceSamples) {
       output.forEach((channel) => channel.fill(0));
       this.lastTimestampedReadType = 'wait';
       this.silentQuantumCount += 1;
-      return;
+      return null;
     }
     while (this.wsola.bufferedOutputFrames() < frameCount) {
       const maxFrames = Math.min(this.wsolaTransferBuffer.length / 2, this.wsola.availableInputCapacityFrames());
       if (maxFrames > 0) {
-        const pulled = this.timestampedQueue.readInterleaved(this.wsolaTransferBuffer, maxFrames);
-        if (pulled.frames > 0 && pulled.startPts !== null) {
-          this.wsola.pushInterleaved(this.wsolaTransferBuffer, pulled.frames, pulled.startPts);
+        const pulled = this.timestampedQueue.peekInterleaved(this.wsolaTransferBuffer, maxFrames, this.previewFrames);
+        if (pulled > 0) {
+          const pts = (this.timestampedQueue.currentMediaSamples() ?? 0) + this.previewFrames;
+          this.previewFrames += this.wsola.pushInterleaved(this.wsolaTransferBuffer, pulled, pts);
         }
         this.wsola.synthesize(this.playbackRate, frameCount);
-        if (pulled.frames === 0) break;
+        if (pulled === 0) break;
       } else {
         this.wsola.synthesize(this.playbackRate, frameCount);
         break;
       }
     }
     const written = this.wsola.readPlanar(output, this.playbackRate);
+    const exact = written * this.playbackRate + this.fractionalFrames;
+    const frames = Math.floor(exact);
+    this.fractionalFrames = exact - frames;
+    this.previewFrames -= this.timestampedQueue.consumeRendered(frames);
+    if (this.previewFrames < 0) this.resetStretch();
     if (written < frameCount && !this.isEndOfStream) {
       this.timestampedQueue.recordUnderrun();
     }
     this.lastTimestampedReadType = discarded > 0 ? 'trim' : written === 0 ? 'underrun' : 'played';
     if (written === 0) this.silentQuantumCount += 1;
     else this.playedQuantumCount += 1;
+    return written === 0 ? null : this.lastTimestampedReadType;
   }
 
   private postStats(): void {

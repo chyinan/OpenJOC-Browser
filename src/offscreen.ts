@@ -219,13 +219,13 @@ async function ensureAudio(): Promise<AudioContext> {
     await nextContext.audioWorklet.addModule(new URL('./pcm-processor.js', import.meta.url));
     const nextNode = new AudioWorkletNode(nextContext, 'openjoc-pcm', {numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2]});
     nextNode.port.onmessage = (event: MessageEvent<unknown>): void => {
-      if (isWorkletStats(event.data) && currentSession !== null && event.data.generation === currentSession.audioGeneration) {
+      if (isWorkletStats(event.data) && currentSession !== null && isCurrentSession(currentSession) && event.data.generation === currentSession.audioGeneration) {
         latestWorkletStats = event.data;
         worker?.postMessage({type: 'queue-stats', generation: event.data.generation, queuedAudioMs: event.data.queuedAudioMs, acceptedSequence: event.data.acceptedSequence, playbackRate: lastVideoPlaybackRate} satisfies WorkerCommand);
         if (event.data.driftMs !== null) driftMetrics = recordDriftSample(driftMetrics, event.data.driftMs);
         sendStatus(currentSession.phase, null, currentSession);
         pumpFromWorkletQueue();
-      } else if (isRecord(event.data) && event.data.type === 'error' && typeof event.data.message === 'string') {
+      } else if (isRecord(event.data) && event.data.type === 'error' && currentSession !== null && isCurrentSession(currentSession) && event.data.generation === currentSession.audioGeneration && typeof event.data.message === 'string') {
         void failSession(event.data.message);
       }
     };
@@ -360,7 +360,7 @@ function resolveDecoderProgress(status: DecoderWorkerStatus): void {
 
 function handleWorkerMessage(message: WorkerMessage): void {
   const session = currentSession;
-  if (session === null || message.generation !== session.audioGeneration) return;
+  if (session === null || !isCurrentSession(session) || message.generation !== session.audioGeneration) return;
   if (message.type === 'hrtf-load-state') {
     session.stage = `hrtf-${message.stage}`;
     resetPreparationTimer(session, HRTF_PREPARATION_TIMEOUT_MS);
@@ -421,6 +421,7 @@ async function pumpSegments(session: Session): Promise<void> {
       if (!isCurrentSession(session)) return;
       session.stage = 'fetching-segment';
       const fetchedSegment = await fetchSegmentWithPageFallback(session.index, reference, session.abort.signal, session.request.tabId, session.request.generation);
+      if (!isCurrentSession(session)) return;
       session.index = fetchedSegment.session;
       const samples = fetchedSegment.samples;
       const previousAccessUnits = latestDecoderStatus?.decodedAccessUnits ?? 0;
@@ -450,6 +451,7 @@ async function pumpSegments(session: Session): Promise<void> {
         firstSample = false;
       }
       await waitForDecoderProgress(session, previousAccessUnits);
+      if (!isCurrentSession(session)) return;
       session.nextReferenceIndex += 1;
       session.windowEndSamples = Math.max(session.windowEndSamples, reference.ptsSamples + reference.durationSamples);
     }
@@ -470,7 +472,7 @@ async function pumpSegments(session: Session): Promise<void> {
 function pumpFromEstimatedVideoClock(): void {
   const session = currentSession;
   const currentVideo = latestVideoMediaSamples;
-  if (session === null || currentVideo === null || session.isPaused || session.isBuffering) return;
+  if (session === null || !isCurrentSession(session) || currentVideo === null || session.isPaused || session.isBuffering) return;
   if (session.isNativeMuted && audioContext !== null && audioContext.state !== 'running') void audioContext.resume();
   const elapsedMs = performance.now() - lastVideoClockAtMs;
   const estimatedVideo = estimateMediaTimeSamples(currentVideo, elapsedMs, lastVideoPlaybackRate);
@@ -623,6 +625,7 @@ async function startSession(request: StartRequest, token: number): Promise<void>
   applyOutputGain(session, true);
   if (session.isNativeMuted) audioNode?.port.postMessage({type: 'arm', generation: session.audioGeneration});
   if (context.state !== 'running') await context.resume();
+  if (!isCurrentSession(session)) return;
   sendStatus('preparing', null, session);
   try {
     if (session.index === null) {

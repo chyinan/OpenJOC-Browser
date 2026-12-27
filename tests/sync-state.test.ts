@@ -71,3 +71,11 @@ function run(): void {
 }
 
 run();
+
+for (const [elapsed, limit] of [[500, 6], [16, 12]] as const) {
+  const clock = {audioMediaSamples: 0, playbackRate: 3, elapsedSinceVideoClockMs: elapsed, staleAfterMs: 350};
+  const edge = limit * 48_000;
+  assert(!shouldResyncForVideoLag({...clock, targetSegmentStartSamples: 48_000, videoMediaSamples: edge}), '3x boundary must not restart');
+  assert(shouldResyncForVideoLag({...clock, targetSegmentStartSamples: 48_000, videoMediaSamples: edge + 1}), '3x lag into a later segment restarts');
+  assert(!shouldResyncForVideoLag({...clock, targetSegmentStartSamples: 0, videoMediaSamples: edge + 1}), '3x same segment never restarts');
+}

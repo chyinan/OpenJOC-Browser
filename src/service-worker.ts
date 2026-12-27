@@ -142,6 +142,8 @@ function recoverLegacyOffscreen(tabId: number): void {
 async function sendToOffscreen(message: RuntimeMessage): Promise<void> {
   if (message.type === 'start') {
     await ensureOffscreenDocument(message.requestId);
+    const owner = sessions.get(message.tabId);
+    if (!owner?.started || owner.requestId !== message.requestId || owner.generation !== message.generation) return;
   } else if (!await hasLiveOffscreenDocument()) {
     // A clock cannot initialize a document reclaimed after AUDIO_PLAYBACK silence.
     // Let the request-aware heartbeat rebuild from the page's current position.
@@ -329,7 +331,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       const session = sessions.get(tabId);
       if (session === undefined || !session.started || message.requestId !== session.requestId || message.generation < session.generation || mediaKeyEquals(message.mediaKey, session.mediaKey) === false) return;
       if (message.generation > session.generation) {
-        const restarted = {...session, generation: message.generation, videoTimeSamples: message.mediaTimeSamples, playbackRate: message.playbackRate};
+        const restarted = {...session, generation: message.generation, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate};
         sessions.set(tabId, restarted);
         await sendSessionStart(restarted);
         return;
@@ -337,7 +339,7 @@ async function handleContentMessage(message: RuntimeMessage, tabId: number, docu
       await sendToOffscreen({target: 'offscreen', type: 'clock', tabId, generation: message.generation, mediaTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate, expectedDisplayTimeMs: message.expectedDisplayTimeMs});
       const current = sessions.get(tabId);
       if (current === undefined || !current.started || current.requestId !== session.requestId || current.generation !== session.generation || mediaKeyEquals(current.mediaKey, session.mediaKey) === false) return;
-      sessions.set(tabId, {...current, videoTimeSamples: message.mediaTimeSamples, playbackRate: message.playbackRate});
+      sessions.set(tabId, {...current, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate});
       return;
     }
     case 'native-muted': {

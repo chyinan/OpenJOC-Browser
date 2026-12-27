@@ -132,39 +132,33 @@ export class TimestampedPcmQueue {
     return discardedSamples;
   }
 
-  public readInterleaved(destination: Float32Array, maxFrames: number): Readonly<{frames: number; startPts: number | null}> {
+  /** WSOLA may inspect future PCM. Commit only rendered media via trimBefore. */
+  public peekInterleaved(destination: Float32Array, maxFrames: number, offset: number): number {
     const head = this.blocks[0];
-    if (head === undefined || maxFrames <= 0) {
-      return {frames: 0, startPts: null};
-    }
-    const startPts = head.ptsSamples + this.currentBlockOffset;
+    if (head === undefined) return 0;
+    const start = head.ptsSamples + this.currentBlockOffset + offset;
     const limit = Math.min(maxFrames, Math.floor(destination.length / this.channels));
     let copied = 0;
-    while (copied < limit) {
-      const block = this.blocks[0];
-      if (block === undefined) break;
-      const blockMediaSamples = block.ptsSamples + this.currentBlockOffset;
-      if (copied > 0 && blockMediaSamples !== startPts + copied) break;
-      const available = block.samples.length / this.channels - this.currentBlockOffset;
-      const count = Math.min(limit - copied, available);
-      const srcStart = this.currentBlockOffset * this.channels;
-      const dstStart = copied * this.channels;
-      const sampleCount = count * this.channels;
-      for (let i = 0; i < sampleCount; i += 1) {
-        destination[dstStart + i] = block.samples[srcStart + i] ?? 0;
+    for (const block of this.blocks) {
+      const first = start + copied - block.ptsSamples;
+      if (first < 0 || copied >= limit) break;
+      const count = Math.min(limit - copied, block.samples.length / this.channels - first);
+      if (count <= 0) continue;
+      for (let i = 0; i < count * this.channels; i += 1) {
+        destination[copied * this.channels + i] = block.samples[first * this.channels + i] ?? 0;
       }
       copied += count;
-      this.currentBlockOffset += count;
-      this.queuedSamples -= count;
-      if (this.currentBlockOffset === block.samples.length / this.channels) {
-        this.blocks.shift();
-        this.currentBlockOffset = 0;
-      }
     }
-    if (copied > 0) {
-      this.lastConsumedMediaSamples = startPts + copied;
-    }
-    return {frames: copied, startPts};
+    return copied;
+  }
+
+  public consumeRendered(frames: number): number {
+    const head = this.blocks[0];
+    if (head === undefined) return 0;
+    const start = head.ptsSamples + this.currentBlockOffset;
+    const consumed = this.trimBefore(start + frames);
+    this.lastConsumedMediaSamples = start + consumed;
+    return consumed;
   }
 
   public recordUnderrun(): void {
