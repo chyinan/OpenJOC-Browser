@@ -247,3 +247,77 @@ test('an unlabelled resource left by part two must not be assumed to belong to p
   bridge.setPart(1); bridge.force(); await new Promise(setImmediate);
   assert.equal(bridge.emitted.slice(baseline).filter(message => message.type === 'manifest').length, 0);
 });
+
+test('SPA autoplay or playlist switch discovers a real Bilibili playurl without a p query parameter while initial state stays stale', async () => {
+  const bridge = await createBridge();
+  bridge.changeRouteOnly('B');
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/next-item.m4s'}]}}}})));
+  // Real Bilibili /x/player/wbi/playurl requests never include a p= query parameter and may be evicted from Resource Timing.
+  bridge.emitResource(playurl('B'));
+  await new Promise(setImmediate);
+  const next = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BVB');
+  assert.equal(next?.mediaKey.cid, 'B');
+  assert.equal(next?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/next-item.m4s');
+});
+
+test('a new unlabelled playurl for part two is accepted after switching from part one while initial state stays stale', async () => {
+  const bridge = await createBridge();
+  bridge.changeRouteOnly('B');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BVB&avid=B&cid=P1');
+  await new Promise(setImmediate);
+  bridge.setPart(2);
+  bridge.force();
+  await new Promise(setImmediate);
+  assert.equal(bridge.emitted.filter(message => message.type === 'manifest' && message.pageUrl.includes('?p=2')).length, 0, 'part one playurl must not be reused for part two');
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/part2.m4s'}]}}}})));
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BVB&avid=B&cid=P2');
+  await new Promise(setImmediate);
+  const part2 = bridge.emitted.find(message => message.type === 'manifest' && message.pageUrl.includes('?p=2'));
+  assert.equal(part2?.mediaKey.cid, 'P2');
+  assert.equal(part2?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/part2.m4s');
+});
+
+test('playurl requests omitting avid or omitting bvid still resolve the next SPA video', async () => {
+  const bridge = await createBridge();
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/bv-only.m4s'}]}}}})));
+  bridge.changeRouteOnly('17x411w7KC');
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=901');
+  await new Promise(setImmediate);
+  const bvOnly = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BV17x411w7KC');
+  assert.equal(bvOnly?.mediaKey.aid, '170001');
+  assert.equal(bvOnly?.mediaKey.cid, '901');
+
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/aid-only.m4s'}]}}}})));
+  bridge.changeRouteOnly('1Q541167Qg');
+  bridge.emitResource('https://api.bilibili.com/x/player/playurl?avid=455017605&cid=902');
+  await new Promise(setImmediate);
+  const aidOnly = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BV1Q541167Qg');
+  assert.equal(aidOnly?.mediaKey.aid, '455017605');
+  assert.equal(aidOnly?.mediaKey.cid, '902');
+});
+
+test('UGC season episode metadata in initial state resolves collection navigation', async () => {
+  const bridge = await createBridge();
+  bridge.page.__INITIAL_STATE__.videoData.ugc_season = {
+    sections: [{episodes: [{bvid: 'BVSeason2', aid: 777, cid: 888}]}],
+  };
+  bridge.changeRouteOnly('Season2');
+  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/season2.m4s'}]}}}})));
+  bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?avid=777&cid=888');
+  await new Promise(setImmediate);
+  const season = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.bvid === 'BVSeason2');
+  assert.equal(season?.mediaKey.aid, '777');
+  assert.equal(season?.mediaKey.cid, '888');
+  assert.equal(season?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/season2.m4s');
+});
+
+test('repeated manifest requests on an already-resolved playurl republish without refetching', async () => {
+  const bridge = await createBridge({hasPayload: false, resources: [playurl('A')]});
+  await new Promise(setImmediate);
+  const fetchCountAfterInitial = bridge.fetched.length;
+  const emittedCountAfterInitial = bridge.emitted.filter(message => message.type === 'manifest').length;
+  bridge.force();
+  await new Promise(setImmediate);
+  assert.equal(bridge.fetched.length, fetchCountAfterInitial, 'must not redundantly refetch the same resolved playurl');
+  assert.equal(bridge.emitted.filter(message => message.type === 'manifest').length, emittedCountAfterInitial + 1, 'must immediately republish the resolved manifest');
+});

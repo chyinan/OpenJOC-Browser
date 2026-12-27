@@ -170,8 +170,14 @@ export async function createPlaybackRuntime(options = {}) {
     terminated = false;
     constructor() {
       workers.push(this);
+      const workerScheduler = options.workerTimerDelayMs === undefined
+        ? scheduler
+        : {
+          ...scheduler,
+          setTimeout(fn, ms) {return scheduler.setTimeout(fn, Math.max(ms, options.workerTimerDelayMs));},
+        };
       this.scope = {
-        ...scheduler,
+        ...workerScheduler,
         postMessage: message => {
           if (message.type === 'pcm') pcmMessages.push(message);
           queueMicrotask(() => {if (!this.terminated) this.onmessage?.({data: message});});
@@ -180,6 +186,7 @@ export async function createPlaybackRuntime(options = {}) {
       };
       const runtime = createSourceRuntime({
         self: this.scope,
+        ...(options.workerMessageChannel === undefined ? {} : {MessageChannel: options.workerMessageChannel}),
         fetch: async (resource) => {
           const requestedUrl = new URL(String(resource));
           if (requestedUrl.pathname.includes('/hrtf/')) {

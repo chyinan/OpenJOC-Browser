@@ -746,7 +746,7 @@ async function failSession(reason: string): Promise<void> {
 
 function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type: 'clock'}>): void {
   const session = currentSession;
-  if (session === null || message.tabId !== session.request.tabId || message.generation !== session.request.generation) return;
+  if (session === null || !isCurrentSession(session) || message.tabId !== session.request.tabId || message.generation !== session.request.generation) return;
   if (message.playbackRate !== 1) {
     void failSession('unsupported playback rate');
     return;
@@ -756,7 +756,11 @@ function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type
     return;
   }
   const elapsedSinceVideoClockMs = Math.max(0, performance.now() - lastVideoClockAtMs);
-  if (shouldResyncForVideoLag({audioMediaSamples: latestWorkletStats.currentAudioMediaSamples, videoMediaSamples: message.mediaTimeSamples, elapsedSinceVideoClockMs, staleAfterMs: VIDEO_CLOCK_STALE_AFTER_MS})) {
+  const audioSamples = latestWorkletStats.currentAudioMediaSamples;
+  const targetSegmentStartSamples = session.index === null || audioSamples === null || message.mediaTimeSamples - audioSamples <= 2 * SAMPLE_RATE
+    ? undefined
+    : selectCmafSegmentWindow(session.index.index, message.mediaTimeSamples, 1)[0]?.ptsSamples ?? null;
+  if (shouldResyncForVideoLag({audioMediaSamples: latestWorkletStats.currentAudioMediaSamples, videoMediaSamples: message.mediaTimeSamples, elapsedSinceVideoClockMs, staleAfterMs: VIDEO_CLOCK_STALE_AFTER_MS, targetSegmentStartSamples})) {
     enqueueStartSession({...session.request, gainDb: session.gainDb, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering});
     return;
   }

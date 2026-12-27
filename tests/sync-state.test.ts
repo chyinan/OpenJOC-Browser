@@ -57,6 +57,11 @@ function run(): void {
   assert(!shouldResyncForVideoLag({audioMediaSamples: 0, videoMediaSamples: 120_000, elapsedSinceVideoClockMs: 100, staleAfterMs: 350}), 'a recent foreground clock lets the worklet trim normal segment offset');
   assert(!shouldResyncForVideoLag({audioMediaSamples: 0, videoMediaSamples: 90_000, elapsedSinceVideoClockMs: 500, staleAfterMs: 350}), 'normal video lead stays within the resync threshold');
   assert(!shouldResyncForVideoLag({audioMediaSamples: null, videoMediaSamples: 120_000, elapsedSinceVideoClockMs: 500, staleAfterMs: 350}), 'missing audio position cannot request a video-lag resync');
+  assert(shouldResyncForVideoLag({audioMediaSamples: 48_000, videoMediaSamples: 54 * 48_000, elapsedSinceVideoClockMs: 16, staleAfterMs: 350, targetSegmentStartSamples: 50 * 48_000}), 'severe video lag into a later CMAF segment resyncs even with recent foreground clocks');
+  assert(!shouldResyncForVideoLag({audioMediaSamples: 48_000, videoMediaSamples: 8 * 48_000, elapsedSinceVideoClockMs: 16, staleAfterMs: 350, targetSegmentStartSamples: 0}), 'a long current CMAF segment never triggers a foreground rebuild loop');
+  assert(!shouldResyncForVideoLag({audioMediaSamples: 0, videoMediaSamples: 120_000, elapsedSinceVideoClockMs: 16, staleAfterMs: 350, targetSegmentStartSamples: 98_304}), 'a modest recent foreground lag stays below the foreground resync threshold');
+  assert(!shouldResyncForVideoLag({audioMediaSamples: 0, videoMediaSamples: 60 * 48_000, elapsedSinceVideoClockMs: 500, staleAfterMs: 350, targetSegmentStartSamples: null}), 'video past the last indexed CMAF segment does not request an unrecoverable resync');
+  assert(!shouldResyncForVideoLag({audioMediaSamples: 48_000, videoMediaSamples: 4 * 48_000, elapsedSinceVideoClockMs: 500, staleAfterMs: 350, targetSegmentStartSamples: 0}), 'stale clock inside the already-active segment does not rebuild backwards');
 }
 
 run();

@@ -69,7 +69,8 @@ let activeStartRequestId: string | null = null;
 let pendingSeekRestart = false;
 let lastStatusAt = performance.now();
 let lastSessionHeartbeatAt = 0;
-let lastLocation = location.href;
+let lastLocationHref = location.href;
+let lastRouteKey = pageRouteKey(lastLocationHref);
 let clockTimer: number | null = null;
 let frameCallbackId: number | null = null;
 const pendingPageRangeRequests = new Map<string, ContentPageRangeRequest>();
@@ -194,8 +195,18 @@ function isUnavailableMessage(value: unknown): value is ContentUnavailable {
   return candidate !== null && candidate.source === 'openjoc-bilibili' && candidate.type === 'unavailable' && candidate.pageOrigin === PAGE_ORIGIN && isString(candidate.pageUrl) && isString(candidate.reason) && candidate.reason.length > 0;
 }
 
+function pageRouteKey(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.origin !== PAGE_ORIGIN) return value;
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}:p=${url.searchParams.get('p') ?? '1'}`;
+  } catch {
+    return value;
+  }
+}
+
 function isCurrentPageMessage(pageUrl: string): boolean {
-  return pageUrl === location.href;
+  return pageRouteKey(pageUrl) === pageRouteKey(location.href);
 }
 
 function isStatusMessage(value: unknown): value is ContentStatus {
@@ -243,9 +254,27 @@ function traceLifecycle(event: string, details: Readonly<Record<string, unknown>
 function send(message: unknown): void {
   const messageRecord = record(message);
   const messageType = isString(messageRecord?.type) ? messageRecord.type : 'unknown';
-  void chrome.runtime.sendMessage(message).catch((error: unknown) => {
+  try {
+    void chrome.runtime.sendMessage(message).catch((error: unknown) => {
+      traceLifecycle('runtime-send-failed', {messageType, reason: error instanceof Error ? error.message : String(error)});
+    });
+  } catch (error: unknown) {
+    if (clockTimer !== null) {
+      window.clearInterval?.(clockTimer);
+      clockTimer = null;
+    }
+    if (frameCallbackId !== null && video !== null) {
+      (video as HTMLVideoElement & {cancelVideoFrameCallback?: (id: number) => void}).cancelVideoFrameCallback?.(frameCallbackId);
+      frameCallbackId = null;
+    }
+    isOpenJocRequested = false;
+    activeStartRequestId = null;
+    pendingSeekRestart = false;
+    pendingPageRangeRequests.clear();
+    restoreNativeAudio();
+    overlay.setRequested(false);
     traceLifecycle('runtime-send-failed', {messageType, reason: error instanceof Error ? error.message : String(error)});
-  });
+  }
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -725,7 +754,11 @@ window.addEventListener('message', (event: MessageEvent<unknown>): void => {
   if (!isManifestMessage(event.data)) return;
   if (!isCurrentPageMessage(event.data.pageUrl)) return;
   const current = latestManifest;
-  if (current !== null && mediaKeyString(current.mediaKey) !== mediaKeyString(event.data.mediaKey)) {
+  const currentRouteKey = pageRouteKey(location.href);
+  const routeChanged = currentRouteKey !== lastRouteKey;
+  if (routeChanged || (current !== null && mediaKeyString(current.mediaKey) !== mediaKeyString(event.data.mediaKey))) {
+    lastLocationHref = location.href;
+    lastRouteKey = currentRouteKey;
     hasUnmutedPlayback = false;
     videoGeneration += 1;
     disableOpenJoc('media-changed');
@@ -796,16 +829,20 @@ clockTimer = window.setInterval((): void => {
   const now = performance.now();
   const nextVideo = findMasterVideo();
   if (nextVideo !== null) attachVideo(nextVideo);
-  if (location.href !== lastLocation) {
-    lastLocation = location.href;
-    if (isOpenJocRequested) {
-      disableOpenJoc('location-changed');
+  if (location.href !== lastLocationHref) {
+    lastLocationHref = location.href;
+    const currentRouteKey = pageRouteKey(lastLocationHref);
+    if (currentRouteKey !== lastRouteKey) {
+      lastRouteKey = currentRouteKey;
+      if (isOpenJocRequested) {
+        disableOpenJoc('location-changed');
+      }
+      hasUnmutedPlayback = false;
+      latestManifest = null;
+      videoGeneration += 1;
+      overlay.reset();
+      window.postMessage({source: 'openjoc-content', type: 'request-manifest'}, PAGE_ORIGIN);
     }
-    hasUnmutedPlayback = false;
-    latestManifest = null;
-    videoGeneration += 1;
-    overlay.reset();
-    window.postMessage({source: 'openjoc-content', type: 'request-manifest'}, PAGE_ORIGIN);
   }
   advanceStartHandshake(now);
   if (nativeControl !== null && nativeControl.requestId === activeStartRequestId && nativeControl.generation === videoGeneration

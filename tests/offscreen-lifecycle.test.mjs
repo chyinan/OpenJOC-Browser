@@ -298,6 +298,70 @@ test('AudioWorklet status drives prefetch while minimized-window timers are susp
   }
 });
 
+test('decoder worker stays responsive via MessageChannel even when background setTimeout is throttled to 1 Hz', async () => {
+  class MacrotaskMessageChannel {
+    constructor() {
+      this.port1 = {onmessage: null};
+      this.port2 = {postMessage: data => setImmediate(() => this.port1.onmessage?.({data}))};
+    }
+  }
+  const runtime = await createPlaybackRuntime({
+    segments: 4,
+    accessUnitsPerSegment: 16,
+    windowIntervalsSuspended: true,
+    workerTimerDelayMs: 1_000,
+    workerMessageChannel: MacrotaskMessageChannel,
+  });
+  try {
+    runtime.start(1, 'throttled-worker-timers');
+    await runtime.active('throttled-worker-timers');
+    await waitFor(() => runtime.pcmMessages.length >= 32, 'PCM delivery without being throttled to 1 frame per second by worker setTimeout', 2_000);
+  } finally {
+    runtime.close();
+  }
+});
+
+test('severe video lag into a later CMAF segment rebuilds immediately even with recent foreground clocks', async () => {
+  const runtime = await createPlaybackRuntime({autoReady: false, segments: 20});
+  try {
+    runtime.start(1, 'occluded-foreground-lag');
+    await waitFor(() => runtime.messages.some(message => message.requestId === 'occluded-foreground-lag' && message.phase === 'ready'), 'initial readiness');
+    runtime.dispatch({target: 'offscreen', type: 'native-muted', tabId: 1, generation: 1});
+    await runtime.active('occluded-foreground-lag');
+    const previousStats = runtime.workletStats.at(-1);
+    assert.ok(previousStats !== undefined);
+    runtime.emitWorkletStats({...previousStats, currentAudioMediaSamples: 0, driftMs: -24_000});
+    await new Promise(resolve => queueMicrotask(resolve));
+    const preparingCount = runtime.messages.filter(message => message.requestId === 'occluded-foreground-lag' && message.phase === 'preparing').length;
+    const activeCount = runtime.messages.filter(message => message.requestId === 'occluded-foreground-lag' && message.phase === 'active').length;
+    // Recent foreground clocks arrive (< 350 ms), yet video is 24 s ahead in a later segment.
+    runtime.dispatch({target: 'offscreen', type: 'clock', tabId: 1, generation: 1, mediaTimeSamples: 24 * 48_000, paused: false, buffering: false, playbackRate: 1, expectedDisplayTimeMs: null});
+    runtime.dispatch({target: 'offscreen', type: 'clock', tabId: 1, generation: 1, mediaTimeSamples: 24 * 48_000 + 768, paused: false, buffering: false, playbackRate: 1, expectedDisplayTimeMs: null});
+    await waitFor(() => runtime.messages.filter(message => message.requestId === 'occluded-foreground-lag' && message.phase === 'preparing').length > preparingCount, 'immediate rebuild on severe foreground video lag', 2_000);
+    await waitFor(() => runtime.messages.filter(message => message.requestId === 'occluded-foreground-lag' && message.phase === 'active').length > activeCount, 'reactivation after foreground video lag rebuild', 2_000);
+  } finally {
+    runtime.close();
+  }
+});
+
+test('a long current CMAF segment does not rebuild when foreground lag stays inside the same segment', async () => {
+  const runtime = await createPlaybackRuntime({segments: 2, accessUnitsPerSegment: 256});
+  try {
+    runtime.start(1, 'long-segment');
+    await runtime.active('long-segment');
+    const previousStats = runtime.workletStats.at(-1);
+    assert.ok(previousStats !== undefined);
+    runtime.emitWorkletStats({...previousStats, currentAudioMediaSamples: 0, driftMs: -6_000});
+    await new Promise(resolve => queueMicrotask(resolve));
+    const preparingCount = runtime.messages.filter(message => message.requestId === 'long-segment' && message.phase === 'preparing').length;
+    runtime.dispatch({target: 'offscreen', type: 'clock', tabId: 1, generation: 1, mediaTimeSamples: 6 * 48_000, paused: false, buffering: false, playbackRate: 1, expectedDisplayTimeMs: null});
+    await new Promise(setImmediate);
+    assert.equal(runtime.messages.filter(message => message.requestId === 'long-segment' && message.phase === 'preparing').length, preparingCount);
+  } finally {
+    runtime.close();
+  }
+});
+
 test('a new tab retires the old tab and rejects its clock even when page generations match', async () => {
   const runtime = await createPlaybackRuntime();
   try {

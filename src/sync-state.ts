@@ -43,11 +43,13 @@ export type VideoLagResyncOptions = Readonly<{
   readonly videoMediaSamples: number;
   readonly elapsedSinceVideoClockMs: number;
   readonly staleAfterMs: number;
+  readonly targetSegmentStartSamples?: number | null;
 }>;
 
 const SYNC_TOLERANCE_SAMPLES = 2_400;
 const MAX_DRIFT_SAMPLES = 256;
 const AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES = 2 * 48_000;
+const FOREGROUND_VIDEO_LAG_RESYNC_THRESHOLD_SAMPLES = 4 * 48_000;
 
 /** Creates the inactive initial state for one Bilibili media identity. */
 export function createSyncState(): SyncState {
@@ -170,11 +172,20 @@ export function shouldResyncForAudioLead(audioMediaSamples: number | null, video
 
 /** Returns whether the video master has jumped too far ahead of queued audio to wait. */
 export function shouldResyncForVideoLag(options: VideoLagResyncOptions): boolean {
-  const {audioMediaSamples, videoMediaSamples, elapsedSinceVideoClockMs, staleAfterMs} = options;
+  const {audioMediaSamples, videoMediaSamples, elapsedSinceVideoClockMs, staleAfterMs, targetSegmentStartSamples} = options;
   if (audioMediaSamples === null) return false;
   if (!Number.isSafeInteger(audioMediaSamples) || audioMediaSamples < 0) throw new Error('audio media samples are invalid');
   if (!Number.isSafeInteger(videoMediaSamples) || videoMediaSamples < 0) throw new Error('video media samples are invalid');
   if (!Number.isFinite(elapsedSinceVideoClockMs) || elapsedSinceVideoClockMs < 0) throw new Error('elapsed video clock time is invalid');
   if (!Number.isFinite(staleAfterMs) || staleAfterMs <= 0) throw new Error('video clock stale threshold is invalid');
-  return elapsedSinceVideoClockMs >= staleAfterMs && videoMediaSamples - audioMediaSamples > AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES;
+  if (targetSegmentStartSamples === null) return false;
+  if (targetSegmentStartSamples !== undefined) {
+    if (!Number.isSafeInteger(targetSegmentStartSamples) || targetSegmentStartSamples < 0) {
+      throw new Error('target CMAF segment start is invalid');
+    }
+    if (targetSegmentStartSamples <= audioMediaSamples) return false;
+  }
+  const lagSamples = videoMediaSamples - audioMediaSamples;
+  if (elapsedSinceVideoClockMs >= staleAfterMs && lagSamples > AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES) return true;
+  return targetSegmentStartSamples !== undefined && lagSamples > FOREGROUND_VIDEO_LAG_RESYNC_THRESHOLD_SAMPLES;
 }
