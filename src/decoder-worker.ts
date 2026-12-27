@@ -3,7 +3,7 @@
 import {loadOpenJocWasm, WasmDecoderClient, type WasmDecoderStatus} from './wasm-bindings.js';
 import {isCurrentGeneration} from './generation.js';
 import {DecoderGenerationSlot} from './decoder-generation.js';
-import {MAX_CMAF_DECODE_QUEUE_MS, shouldWaitForCmafAudioBudget} from './decode-backpressure.js';
+import {cmafDecodeQueueBudgetMs, shouldWaitForCmafAudioBudget} from './decode-backpressure.js';
 import {MAX_INPUT_FILE_BYTES, type WorkerCommand, type WorkerMessage} from './worker-protocol.js';
 import {type RendererMode} from './extension-protocol.js';
 import {DEFAULT_HRTF_PRESET, hrtfRendererCacheKey, type HrtfSelection} from './hrtf-presets.js';
@@ -26,6 +26,7 @@ const decoderSlot = new DecoderGenerationSlot<WasmDecoderClient>(
 let isPaused = false;
 let queuedAudioMs = 0;
 let minOutputPtsSamples = 0;
+let playbackRate = 1;
 let generation = 0;
 let pcmSequence = 0;
 let acceptedSequence = 0;
@@ -256,7 +257,7 @@ async function ensureCmafDecoder(currentGeneration: number, requestedDialnorm: '
 }
 
 async function waitForCmafPlaybackBudget(): Promise<void> {
-  while (shouldWaitForCmafAudioBudget(queuedAudioMs, MAX_CMAF_DECODE_QUEUE_MS)) {
+  while (shouldWaitForCmafAudioBudget(queuedAudioMs, cmafDecodeQueueBudgetMs(playbackRate))) {
     await waitForWake();
   }
 }
@@ -332,6 +333,7 @@ async function handleCommand(command: WorkerCommand): Promise<void> {
       isPaused = false;
       queuedAudioMs = 0;
       minOutputPtsSamples = 0;
+      playbackRate = 1;
       acceptedSequence = 0;
       if (decoderSlot.current() !== null) {
         postDecoderStatus();
@@ -341,6 +343,7 @@ async function handleCommand(command: WorkerCommand): Promise<void> {
     case 'queue-stats':
       if (!isCurrentGeneration(command.generation, generation)) return;
       queuedAudioMs = command.queuedAudioMs;
+      if (command.playbackRate !== undefined) playbackRate = command.playbackRate;
       acceptedSequence = Math.max(acceptedSequence, command.acceptedSequence);
       signalWake();
       return;

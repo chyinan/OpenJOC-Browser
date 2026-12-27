@@ -5,7 +5,7 @@ import {parseCmafFragment, type CmafSample, type CmafSegmentReference} from './c
 import {selectCmafSegmentWindow, sliceCmafSamplesForTarget} from './cmaf-window.js';
 import {isRuntimeMessage, type MediaKey, type PlaybackMetrics, type RuntimeMessage} from './extension-protocol.js';
 import {sanitizeMediaUrl} from './media-url-policy.js';
-import {createDriftMetrics, recordDriftSample, resumeAudioPhase, shouldResyncForAudioLead, shouldResyncForVideoLag, type DriftMetrics} from './sync-state.js';
+import {createDriftMetrics, isSupportedPlaybackRate, recordDriftSample, resumeAudioPhase, shouldResyncForAudioLead, shouldResyncForVideoLag, type DriftMetrics} from './sync-state.js';
 import {advanceDecoderProgressWatchdog, createDecoderProgressWatchdog, hasDecoderMadeProgress, type DecoderProgressWatchdog} from './decode-progress.js';
 import {estimateMediaTimeSamples} from './video-clock-estimate.js';
 import {type DecoderWorkerStatus, type WorkerCommand, type WorkerMessage} from './worker-protocol.js';
@@ -221,7 +221,7 @@ async function ensureAudio(): Promise<AudioContext> {
     nextNode.port.onmessage = (event: MessageEvent<unknown>): void => {
       if (isWorkletStats(event.data) && currentSession !== null && event.data.generation === currentSession.audioGeneration) {
         latestWorkletStats = event.data;
-        worker?.postMessage({type: 'queue-stats', generation: event.data.generation, queuedAudioMs: event.data.queuedAudioMs, acceptedSequence: event.data.acceptedSequence} satisfies WorkerCommand);
+        worker?.postMessage({type: 'queue-stats', generation: event.data.generation, queuedAudioMs: event.data.queuedAudioMs, acceptedSequence: event.data.acceptedSequence, playbackRate: lastVideoPlaybackRate} satisfies WorkerCommand);
         if (event.data.driftMs !== null) driftMetrics = recordDriftSample(driftMetrics, event.data.driftMs);
         sendStatus(currentSession.phase, null, currentSession);
         pumpFromWorkletQueue();
@@ -407,7 +407,8 @@ function handleWorkerMessage(message: WorkerMessage): void {
 
 async function pumpSegments(session: Session): Promise<void> {
   if (!isCurrentSession(session) || session.index === null || session.isStreaming) return;
-  const references = session.index.index.references.slice(session.nextReferenceIndex, session.nextReferenceIndex + MAX_SEGMENTS_PER_WINDOW);
+  const maxSegments = Math.max(1, lastVideoPlaybackRate) > 1.5 ? 3 : MAX_SEGMENTS_PER_WINDOW;
+  const references = session.index.index.references.slice(session.nextReferenceIndex, session.nextReferenceIndex + maxSegments);
   if (references.length === 0) {
     ensureWorker().postMessage({type: 'end-cmaf', generation: session.audioGeneration} satisfies WorkerCommand);
     return;
@@ -474,16 +475,18 @@ function pumpFromEstimatedVideoClock(): void {
   const elapsedMs = performance.now() - lastVideoClockAtMs;
   const estimatedVideo = estimateMediaTimeSamples(currentVideo, elapsedMs, lastVideoPlaybackRate);
   if (elapsedMs >= VIDEO_CLOCK_STALE_AFTER_MS) {
-    audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: estimatedVideo, paused: false, buffering: false});
+    audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: estimatedVideo, paused: false, buffering: false, playbackRate: lastVideoPlaybackRate});
   }
   if (session.index === null || session.isStreaming || session.nextReferenceIndex >= session.index.index.references.length) return;
-  if (estimatedVideo + PUMP_THRESHOLD_SAMPLES >= session.windowEndSamples) void pumpSegments(session);
+  const rateScale = Math.max(1, lastVideoPlaybackRate);
+  if (estimatedVideo + PUMP_THRESHOLD_SAMPLES * rateScale >= session.windowEndSamples) void pumpSegments(session);
 }
 
 function pumpFromWorkletQueue(): void {
   const session = currentSession;
   if (session === null || session.isPaused || session.isBuffering || session.index === null || session.isStreaming || session.nextReferenceIndex >= session.index.index.references.length) return;
-  if (latestWorkletStats.queuedAudioMs <= WORKLET_PREFETCH_LOW_WATER_MS) void pumpSegments(session);
+  const rateScale = Math.max(1, lastVideoPlaybackRate);
+  if (latestWorkletStats.queuedAudioMs <= WORKLET_PREFETCH_LOW_WATER_MS * rateScale) void pumpSegments(session);
 }
 
 async function fetchIndexWithFallback(
@@ -600,18 +603,23 @@ async function startSession(request: StartRequest, token: number): Promise<void>
     suspendAudio: !isSamePlaybackSession,
   });
   if (token !== latestStartToken || pendingStart?.token !== token) return;
+  const initialPlaybackRate = request.playbackRate ?? 1;
   const session: Session = {request, audioGeneration: ++lastAudioGeneration, abort: new AbortController(), gainDb: pendingStart.gainDb, playerVolume: preservedPlayerState?.playerVolume ?? 1, playerMuted: preservedPlayerState?.playerMuted ?? false, index: reusableIndex, nextReferenceIndex: 0, windowEndSamples: request.videoTimeSamples, isStreaming: false, isNativeMuted: preservedPlayerState?.isNativeMuted ?? false, activationPending: preservedPlayerState?.activationPending ?? false, isJocConfirmed: false, isIndexConfirmed: reusableIndex !== null, isPaused: request.paused, isBuffering: request.buffering, phase: request.buffering ? 'buffering' : request.paused ? 'paused' : 'preparing', stage: 'starting-audio', preparationTimer: null};
   currentSession = session;
+  if (!isSupportedPlaybackRate(initialPlaybackRate)) {
+    await failSession('unsupported playback rate');
+    return;
+  }
   resetPreparationTimer(session, PREPARATION_TIMEOUT_MS);
   latestVideoMediaSamples = request.videoTimeSamples;
   lastVideoClockAtMs = performance.now();
-  lastVideoPlaybackRate = 1;
+  lastVideoPlaybackRate = initialPlaybackRate;
   const context = await ensureAudio();
   if (!isCurrentSession(session)) return;
   session.stage = 'starting-decoder';
   ensureWorker();
   resetAudio(session.audioGeneration);
-  audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: request.videoTimeSamples, paused: session.isPaused, buffering: session.isBuffering});
+  audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: request.videoTimeSamples, paused: session.isPaused, buffering: session.isBuffering, playbackRate: initialPlaybackRate});
   applyOutputGain(session, true);
   if (session.isNativeMuted) audioNode?.port.postMessage({type: 'arm', generation: session.audioGeneration});
   if (context.state !== 'running') await context.resume();
@@ -767,12 +775,12 @@ async function failSession(reason: string): Promise<void> {
 function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type: 'clock'}>): void {
   const session = currentSession;
   if (session === null || !isCurrentSession(session) || message.tabId !== session.request.tabId || message.generation !== session.request.generation) return;
-  if (message.playbackRate !== 1) {
+  if (!isSupportedPlaybackRate(message.playbackRate)) {
     void failSession('unsupported playback rate');
     return;
   }
-  if (shouldResyncForAudioLead(latestWorkletStats.currentAudioMediaSamples, message.mediaTimeSamples)) {
-    enqueueStartSession({...session.request, gainDb: session.gainDb, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering});
+  if (shouldResyncForAudioLead(latestWorkletStats.currentAudioMediaSamples, message.mediaTimeSamples, message.playbackRate)) {
+    enqueueStartSession({...session.request, gainDb: session.gainDb, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate});
     return;
   }
   const elapsedSinceVideoClockMs = Math.max(0, performance.now() - lastVideoClockAtMs);
@@ -780,8 +788,8 @@ function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type
   const targetSegmentStartSamples = session.index === null || audioSamples === null || message.mediaTimeSamples - audioSamples <= 2 * SAMPLE_RATE
     ? undefined
     : selectCmafSegmentWindow(session.index.index, message.mediaTimeSamples, 1)[0]?.ptsSamples ?? null;
-  if (shouldResyncForVideoLag({audioMediaSamples: latestWorkletStats.currentAudioMediaSamples, videoMediaSamples: message.mediaTimeSamples, elapsedSinceVideoClockMs, staleAfterMs: VIDEO_CLOCK_STALE_AFTER_MS, targetSegmentStartSamples})) {
-    enqueueStartSession({...session.request, gainDb: session.gainDb, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering});
+  if (shouldResyncForVideoLag({audioMediaSamples: latestWorkletStats.currentAudioMediaSamples, videoMediaSamples: message.mediaTimeSamples, elapsedSinceVideoClockMs, staleAfterMs: VIDEO_CLOCK_STALE_AFTER_MS, targetSegmentStartSamples, playbackRate: message.playbackRate})) {
+    enqueueStartSession({...session.request, gainDb: session.gainDb, videoTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate});
     return;
   }
   latestVideoMediaSamples = message.mediaTimeSamples;
@@ -790,7 +798,7 @@ function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type
   session.isPaused = message.paused;
   session.isBuffering = message.buffering;
   updateDecoderProgressWatchdogs(session);
-  audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering});
+  audioNode?.port.postMessage({type: 'clock', generation: session.audioGeneration, mediaTimeSamples: message.mediaTimeSamples, paused: message.paused, buffering: message.buffering, playbackRate: message.playbackRate});
   worker?.postMessage({type: message.paused || message.buffering ? 'pause' : 'resume', generation: session.audioGeneration} satisfies WorkerCommand);
   if (message.paused || message.buffering) {
     session.phase = message.buffering ? 'buffering' : 'paused';
@@ -799,7 +807,8 @@ function handleClock(message: Extract<RuntimeMessage, {target: 'offscreen'; type
     if (session.isNativeMuted && audioContext !== null) void audioContext.resume();
   }
   sendStatus(session.phase, null, session);
-  if (!session.isStreaming && session.index !== null && message.mediaTimeSamples + PUMP_THRESHOLD_SAMPLES >= session.windowEndSamples) void pumpSegments(session);
+  const rateScale = Math.max(1, message.playbackRate);
+  if (!session.isStreaming && session.index !== null && message.mediaTimeSamples + PUMP_THRESHOLD_SAMPLES * rateScale >= session.windowEndSamples) void pumpSegments(session);
 }
 
 chrome.runtime.onMessage.addListener((rawMessage: unknown): void => {

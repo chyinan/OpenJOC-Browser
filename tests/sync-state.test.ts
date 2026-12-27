@@ -39,8 +39,14 @@ function run(): void {
   assert(early.type === 'wait', 'audio that is behind waits for the video master');
   const late = computeSyncAction(state, 1_450_000);
   assert(late.type === 'trim' && late.targetMediaSamples === 1_440_000, 'audio ahead is trimmed toward video');
-  state = apply(state, {type: 'video-clock', generation: 5, mediaTimeSamples: 1_440_000, paused: false, buffering: false, playbackRate: 1.5});
-  assert(state.phase === 'disabled' && state.fallbackReason === 'unsupported playback rate', 'non-1x falls back safely');
+  for (const supportedRate of [0.5, 1.5, 3.0]) {
+    state = apply(state, {type: 'video-clock', generation: 5, mediaTimeSamples: 1_440_000, paused: false, buffering: false, playbackRate: supportedRate});
+    assert(state.phase === 'active', `${supportedRate}x playback stays active`);
+  }
+  for (const unsupportedRate of [0.25, 4.0]) {
+    let failed = apply(state, {type: 'video-clock', generation: 5, mediaTimeSamples: 1_440_000, paused: false, buffering: false, playbackRate: unsupportedRate});
+    assert(failed.phase === 'disabled' && failed.fallbackReason === 'unsupported playback rate', `${unsupportedRate}x falls back safely`);
+  }
 
   let drift = createDriftMetrics();
   for (const value of [1, 4, 9, 16, 25]) drift = recordDriftSample(drift, value);

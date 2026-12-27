@@ -274,6 +274,7 @@ export async function createPlaybackRuntime(options = {}) {
         videoTimeSamples: playbackState.videoTimeSamples ?? 0, paused: playbackState.paused ?? false, buffering: playbackState.buffering ?? false,
         dialnorm: 'unity', renderer: playbackState.renderer ?? 'stereo',
         ...(playbackState.hrtf === undefined ? {} : {hrtf: playbackState.hrtf}),
+        ...(playbackState.playbackRate === undefined ? {} : {playbackRate: playbackState.playbackRate}),
       };
       dispatch(request);
       return request;

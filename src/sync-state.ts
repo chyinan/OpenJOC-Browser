@@ -44,12 +44,21 @@ export type VideoLagResyncOptions = Readonly<{
   readonly elapsedSinceVideoClockMs: number;
   readonly staleAfterMs: number;
   readonly targetSegmentStartSamples?: number | null;
+  readonly playbackRate?: number;
 }>;
+
+export const MIN_PLAYBACK_RATE = 0.5;
+export const MAX_PLAYBACK_RATE = 3.0;
 
 const SYNC_TOLERANCE_SAMPLES = 2_400;
 const MAX_DRIFT_SAMPLES = 256;
 const AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES = 2 * 48_000;
 const FOREGROUND_VIDEO_LAG_RESYNC_THRESHOLD_SAMPLES = 4 * 48_000;
+
+/** Returns whether OpenJOC supports the requested playback rate. */
+export function isSupportedPlaybackRate(rate: number): boolean {
+  return Number.isFinite(rate) && rate >= MIN_PLAYBACK_RATE && rate <= MAX_PLAYBACK_RATE;
+}
 
 /** Creates the inactive initial state for one Bilibili media identity. */
 export function createSyncState(): SyncState {
@@ -115,7 +124,7 @@ export function advanceSyncState(state: Readonly<SyncState>, event: SyncEvent): 
         : state;
     case 'video-clock':
       if (event.generation !== state.generation) return state;
-      if (event.playbackRate !== 1) {
+      if (!isSupportedPlaybackRate(event.playbackRate)) {
         return {...state, phase: 'disabled', fallbackReason: 'unsupported playback rate'};
       }
       return {
@@ -163,16 +172,17 @@ export function computeSyncAction(
 }
 
 /** Returns whether an authoritative page clock is too far behind queued audio to wait for. */
-export function shouldResyncForAudioLead(audioMediaSamples: number | null, videoMediaSamples: number): boolean {
+export function shouldResyncForAudioLead(audioMediaSamples: number | null, videoMediaSamples: number, playbackRate = 1): boolean {
   if (audioMediaSamples === null) return false;
   if (!Number.isSafeInteger(audioMediaSamples) || audioMediaSamples < 0) throw new Error('audio media samples are invalid');
   if (!Number.isSafeInteger(videoMediaSamples) || videoMediaSamples < 0) throw new Error('video media samples are invalid');
-  return audioMediaSamples - videoMediaSamples > AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES;
+  const threshold = AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES * Math.max(1, Number.isFinite(playbackRate) ? playbackRate : 1);
+  return audioMediaSamples - videoMediaSamples > threshold;
 }
 
 /** Returns whether the video master has jumped too far ahead of queued audio to wait. */
 export function shouldResyncForVideoLag(options: VideoLagResyncOptions): boolean {
-  const {audioMediaSamples, videoMediaSamples, elapsedSinceVideoClockMs, staleAfterMs, targetSegmentStartSamples} = options;
+  const {audioMediaSamples, videoMediaSamples, elapsedSinceVideoClockMs, staleAfterMs, targetSegmentStartSamples, playbackRate = 1} = options;
   if (audioMediaSamples === null) return false;
   if (!Number.isSafeInteger(audioMediaSamples) || audioMediaSamples < 0) throw new Error('audio media samples are invalid');
   if (!Number.isSafeInteger(videoMediaSamples) || videoMediaSamples < 0) throw new Error('video media samples are invalid');
@@ -185,7 +195,8 @@ export function shouldResyncForVideoLag(options: VideoLagResyncOptions): boolean
     }
     if (targetSegmentStartSamples <= audioMediaSamples) return false;
   }
+  const scale = Math.max(1, Number.isFinite(playbackRate) ? playbackRate : 1);
   const lagSamples = videoMediaSamples - audioMediaSamples;
-  if (elapsedSinceVideoClockMs >= staleAfterMs && lagSamples > AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES) return true;
-  return targetSegmentStartSamples !== undefined && lagSamples > FOREGROUND_VIDEO_LAG_RESYNC_THRESHOLD_SAMPLES;
+  if (elapsedSinceVideoClockMs >= staleAfterMs && lagSamples > AUDIO_LEAD_RESYNC_THRESHOLD_SAMPLES * scale) return true;
+  return targetSegmentStartSamples !== undefined && lagSamples > FOREGROUND_VIDEO_LAG_RESYNC_THRESHOLD_SAMPLES * scale;
 }
