@@ -38,6 +38,7 @@ const HRTF_SELECTION_GENERATION_STORAGE_KEY = 'hrtfSelectionGeneration';
 const HRTF_FALLBACK_STORAGE_KEY = 'hrtfFallbackPreset';
 const OUTPUT_GAIN_STORAGE_KEY = 'outputGainDb';
 const LANGUAGE_STORAGE_KEY = 'overlayLanguage';
+const COLLAPSED_STORAGE_KEY = 'overlayCollapsed';
 let video: HTMLVideoElement | null = null;
 let videoGeneration = 0;
 let latestManifest: ContentManifest | null = null;
@@ -54,6 +55,7 @@ let lastCustomSofaSha256: string | null = null;
 let customSofaFallback: HrtfPreset = DEFAULT_HRTF_PRESET;
 let outputGainDb = 0;
 let overlayLanguage: OverlayLanguage = normalizeOverlayLanguage(undefined);
+let overlayCollapsed = false;
 let alwaysEnableOpenJoc = false;
 let alwaysEnableAutoStartPending = false;
 let alwaysEnabledPreferenceChanged = false;
@@ -62,6 +64,7 @@ let rendererPreferenceChanged = false;
 let hrtfPreferenceChanged = false;
 let outputGainPreferenceChanged = false;
 let languagePreferenceChanged = false;
+let collapsedPreferenceChanged = false;
 let playbackPreferencesLoaded = false;
 let deferredManualEnable: boolean | null = null;
 let startHandshake: StartHandshakeState = createStartHandshake();
@@ -152,6 +155,11 @@ const overlay: JocOverlayController = createJocOverlayController({
     languagePreferenceChanged = true;
     overlayLanguage = normalizeOverlayLanguage(language);
     void chrome.storage.local.set({[LANGUAGE_STORAGE_KEY]: overlayLanguage}).catch(() => undefined);
+  },
+  onCollapsedChange: (collapsed): void => {
+    collapsedPreferenceChanged = true;
+    overlayCollapsed = collapsed;
+    void chrome.storage.local.set({[COLLAPSED_STORAGE_KEY]: overlayCollapsed}).catch(() => undefined);
   },
   onReturnNative: (): void => {
     if (!playbackPreferencesLoaded) deferredManualEnable = false;
@@ -450,7 +458,7 @@ function maybeEnableAlways(): void {
 
 async function restorePlaybackPreferences(): Promise<void> {
   try {
-    const stored = await chrome.storage.local.get([ALWAYS_ENABLED_STORAGE_KEY, DIALNORM_STORAGE_KEY, RENDERER_STORAGE_KEY, HRTF_STORAGE_KEY, HRTF_REVISION_STORAGE_KEY, CUSTOM_SOFA_LAST_REVISION_STORAGE_KEY, HRTF_FALLBACK_STORAGE_KEY, OUTPUT_GAIN_STORAGE_KEY, LANGUAGE_STORAGE_KEY]);
+    const stored = await chrome.storage.local.get([ALWAYS_ENABLED_STORAGE_KEY, DIALNORM_STORAGE_KEY, RENDERER_STORAGE_KEY, HRTF_STORAGE_KEY, HRTF_REVISION_STORAGE_KEY, CUSTOM_SOFA_LAST_REVISION_STORAGE_KEY, HRTF_FALLBACK_STORAGE_KEY, OUTPUT_GAIN_STORAGE_KEY, LANGUAGE_STORAGE_KEY, COLLAPSED_STORAGE_KEY]);
     if (!dialnormPreferenceChanged) {
       dialnormMode = stored[DIALNORM_STORAGE_KEY] === 'unity' ? 'unity' : 'calibrated';
       overlay.setDialnorm(dialnormMode);
@@ -501,12 +509,16 @@ async function restorePlaybackPreferences(): Promise<void> {
       overlayLanguage = normalizeOverlayLanguage(stored[LANGUAGE_STORAGE_KEY]);
       overlay.setLanguage(overlayLanguage);
     }
+    if (!collapsedPreferenceChanged) {
+      overlayCollapsed = stored[COLLAPSED_STORAGE_KEY] === true;
+      overlay.setCollapsed(overlayCollapsed);
+    }
     if (!alwaysEnabledPreferenceChanged) {
       alwaysEnableOpenJoc = stored[ALWAYS_ENABLED_STORAGE_KEY] === true;
       alwaysEnableAutoStartPending = alwaysEnableOpenJoc;
       overlay.setAlwaysEnabled(alwaysEnableOpenJoc);
     }
-    traceLifecycle('preference-restored', {alwaysEnabled: alwaysEnableOpenJoc, dialnorm: dialnormMode, renderer: rendererMode, hrtf: hrtfPreset, gainDb: outputGainDb, language: overlayLanguage});
+    traceLifecycle('preference-restored', {alwaysEnabled: alwaysEnableOpenJoc, dialnorm: dialnormMode, renderer: rendererMode, hrtf: hrtfPreset, gainDb: outputGainDb, language: overlayLanguage, collapsed: overlayCollapsed});
   } catch (error: unknown) {
     traceLifecycle('preference-restore-failed', {reason: error instanceof Error ? error.message : String(error)});
   } finally {

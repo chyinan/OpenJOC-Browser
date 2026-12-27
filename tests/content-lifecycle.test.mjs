@@ -42,7 +42,7 @@ test('long pause resumes a confirmed stream even when its last stage was fetchin
     },
   }, {
     'joc-overlay-controller.js': {createJocOverlayController: () => ({
-      reset() {}, setManifest() {}, setStatus() {}, setAlwaysEnabled() {preferencesRestored = true;}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setDebugSummary() {},
+      reset() {}, setManifest() {}, setStatus() {}, setAlwaysEnabled() {preferencesRestored = true;}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setCollapsed() {}, setDebugSummary() {},
       setRequested(value) {requested = value;},
     })},
   });
@@ -91,7 +91,7 @@ test('a stale unavailable message from a previous same-page video cannot hide th
     },
   }, {
     'joc-overlay-controller.js': {createJocOverlayController: () => ({
-      reset() {}, setManifest(value) {manifestStates.push(value);}, setStatus() {}, setAlwaysEnabled() {}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setDebugSummary() {},
+      reset() {}, setManifest(value) {manifestStates.push(value);}, setStatus() {}, setAlwaysEnabled() {}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setCollapsed() {}, setDebugSummary() {},
       setRequested() {}, toggleManually() {},
     })},
   });
@@ -154,7 +154,7 @@ async function createContentPage(initialHref, sendMessage) {
     },
   }, {
     'joc-overlay-controller.js': {createJocOverlayController: () => ({
-      reset() {}, setManifest() {}, setStatus() {}, setAlwaysEnabled() {preferencesRestored = true;}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setDebugSummary() {},
+      reset() {}, setManifest() {}, setStatus() {}, setAlwaysEnabled() {preferencesRestored = true;}, setDialnorm() {}, setRenderer() {}, setGainDb() {}, setLanguage() {}, setCollapsed() {}, setDebugSummary() {},
       setRequested(value) {requestedStates.push(value);}, toggleManually() {},
     })},
   });

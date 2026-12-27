@@ -63,3 +63,27 @@ test('the advanced language selection is reported through the same debug state',
   controller.setLanguage('de');
   assert.equal(JSON.parse(host.dataset.openjocState).language, 'en', 'an unsupported language leaves the current selection unchanged');
 });
+
+test('a restored collapsed preference opens enabled playback directly into the minimized capsule', async () => {
+  const hosts = [];
+  const document = {
+    createElement() {return new FakeElement();},
+    documentElement: {append(element) {hosts.push(element);}},
+  };
+  const runtime = createSourceRuntime({document});
+  const {createJocOverlayController} = await runtime.load('joc-overlay-controller.js');
+  const controller = createJocOverlayController({
+    onEnable() {}, onDisable() {}, onRendererChange() {}, onDialnormChange() {},
+    onAlwaysEnabledChange() {}, onGainChange() {}, onLanguageChange() {}, onReturnNative() {},
+  });
+  const host = hosts[0];
+  assert.equal(JSON.parse(host.dataset.openjocState).collapsed, false);
+  controller.setCollapsed(true);
+  assert.equal(JSON.parse(host.dataset.openjocState).collapsed, true);
+  controller.setManifest(true);
+  controller.setRequested(true);
+  assert.equal(JSON.parse(host.dataset.openjocState).mode, 'collapsed');
+  controller.setCollapsed(false);
+  assert.equal(JSON.parse(host.dataset.openjocState).mode, 'active');
+  assert.equal(JSON.parse(host.dataset.openjocState).collapsed, false);
+});

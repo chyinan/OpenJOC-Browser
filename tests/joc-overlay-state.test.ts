@@ -71,6 +71,28 @@ function run(): void {
   assert(reset.language === 'en', 'reset preserves the selected interface language');
   assert(overlayRendererLabel(reset.renderer) === 'Binaural (Headphones)', 'renderer label describes the active renderer');
 
+  let collapsedState = createOverlayState();
+  assert(!collapsedState.collapsed, 'the controller starts expanded by default');
+  collapsedState = apply(collapsedState, {type: 'manifest', hasJoc: true});
+  collapsedState = apply(collapsedState, {type: 'enable'});
+  collapsedState = apply(collapsedState, {type: 'collapse'});
+  assert(collapsedState.mode === 'collapsed' && collapsedState.collapsed, 'collapsing persists the minimized preference');
+  const afterReset = resetOverlayState(collapsedState);
+  assert(afterReset.mode === 'hidden' && afterReset.collapsed, 'reset preserves the minimized preference');
+  let reenabled = apply(apply(afterReset, {type: 'manifest', hasJoc: true}), {type: 'enable'});
+  assert(reenabled.mode === 'collapsed' && reenabled.collapsed, 'enabling with a remembered minimized preference enters collapsed mode');
+  reenabled = apply(reenabled, {type: 'error'});
+  assert(reenabled.mode === 'error' && reenabled.collapsed, 'errors still force the error panel open without clearing the preference');
+  reenabled = apply(apply(reenabled, {type: 'close-error'}), {type: 'enable'});
+  assert(reenabled.mode === 'collapsed', 're-enabling after closing an error restores collapsed mode');
+  reenabled = apply(reenabled, {type: 'expand'});
+  assert(reenabled.mode === 'active' && !reenabled.collapsed, 'expanding clears the minimized preference');
+  assert(apply(apply(resetOverlayState(reenabled), {type: 'manifest', hasJoc: true}), {type: 'enable'}).mode === 'active', 'subsequent enable enters active mode after expanding');
+  const synced = apply(reenabled, {type: 'set-collapsed', collapsed: true});
+  assert(synced.mode === 'collapsed' && synced.collapsed, 'set-collapsed collapses an active panel');
+  const unsynced = apply(synced, {type: 'set-collapsed', collapsed: false});
+  assert(unsynced.mode === 'active' && !unsynced.collapsed, 'set-collapsed expands a collapsed panel');
+
   assert(!needsOverlayMarkupRebuild('active', 'active'), 'repeated active status updates preserve interactive DOM');
   assert(!needsOverlayMarkupRebuild('active', 'buffering'), 'buffering status updates preserve interactive DOM');
   assert(needsOverlayMarkupRebuild('active', 'error'), 'entering the error state changes the overlay structure');

@@ -88,6 +88,7 @@ async function createExtension(options = {}) {
       let uiRenderer = 'stereo-speakers';
       let uiGainDb = 0;
       let uiAlwaysEnabled = false;
+      let uiCollapsed = false;
       const video = Object.assign(nativeAudio.video, {
         paused: pageOptions.paused ?? false, seeking: false, muted: pageOptions.muted ?? false, defaultMuted: false, volume: 1,
         currentTime: 0, readyState: 4, playbackRate: 1, clientWidth: 1280, clientHeight: 720,
@@ -109,10 +110,12 @@ async function createExtension(options = {}) {
         get uiRenderer() {return uiRenderer;},
         get uiGainDb() {return uiGainDb;},
         get uiAlwaysEnabled() {return uiAlwaysEnabled;},
+        get uiCollapsed() {return uiCollapsed;},
         receive(message) {for (const listener of listeners) listener(message, {id: 'openjoc-test'});},
         enable() {callbacks.onEnable({dialnorm: uiDialnorm, renderer: uiRenderer});},
         disable() {callbacks.onDisable();},
         alwaysEnable() {uiAlwaysEnabled = true; callbacks.onAlwaysEnabledChange(true);},
+        collapsed(value) {uiCollapsed = value; callbacks.onCollapsedChange(value);},
         dialnorm(mode) {uiDialnorm = mode; callbacks.onDialnormChange(mode);},
         renderer(mode) {uiRenderer = mode; callbacks.onRendererChange(mode);},
         gain(gainDb) {uiGainDb = gainDb; callbacks.onGainChange(gainDb);},
@@ -173,7 +176,7 @@ async function createExtension(options = {}) {
           reset() {}, setManifest(value) {hasCandidate = value;}, setAlwaysEnabled(value) {uiAlwaysEnabled = value; preferencesRestored = true;},
           setDialnorm(value) {uiDialnorm = value;},
           setRenderer(value) {uiRenderer = value;},
-          setGainDb(value) {uiGainDb = value;}, setLanguage() {},
+          setGainDb(value) {uiGainDb = value;}, setLanguage() {}, setCollapsed(value) {uiCollapsed = value;},
           setStatus(value) {status = value;}, setRequested(value) {requested = value;}, setDebugSummary(value) {debug = value;},
         };
       }}});
@@ -713,5 +716,32 @@ test('seeking while paused re-binds volume and mute controls to the new generati
     page.video.muted = true;
     page.event('volumechange');
     await waitFor(() => extension.outputGain === 0, 'mute update applies after paused seek without waiting for play');
+  } finally {extension.close();}
+});
+
+test('minimized capsule preference persists across refreshes for both manual and automatic enable', async () => {
+  const extension = await createExtension();
+  try {
+    const first = await extension.page('first-document');
+    first.manifest(); first.enable(); await first.active();
+    first.collapsed(true);
+    await waitFor(() => extension.preferences.overlayCollapsed === true, 'collapsed preference saved');
+
+    const manualNext = await extension.page('manual-refresh-document');
+    assert.equal(manualNext.uiCollapsed, true);
+    manualNext.manifest(); manualNext.enable(); await manualNext.active();
+    assert.equal(manualNext.uiCollapsed, true);
+
+    manualNext.alwaysEnable();
+    await waitFor(() => extension.preferences.alwaysEnableOpenJoc === true, 'always-enable saved');
+    const autoNext = await extension.page('auto-refresh-document');
+    assert.equal(autoNext.uiCollapsed, true);
+    autoNext.manifest(); await autoNext.active();
+    assert.equal(autoNext.uiCollapsed, true);
+
+    autoNext.collapsed(false);
+    await waitFor(() => extension.preferences.overlayCollapsed === false, 'expanded preference saved');
+    const expandedNext = await extension.page('expanded-refresh-document');
+    assert.equal(expandedNext.uiCollapsed, false);
   } finally {extension.close();}
 });
