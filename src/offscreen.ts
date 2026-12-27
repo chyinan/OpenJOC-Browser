@@ -398,6 +398,7 @@ function handleWorkerMessage(message: WorkerMessage): void {
     return;
   }
   if (message.type === 'decode-complete') {
+    audioNode?.port.postMessage({type: 'end', generation: session.audioGeneration});
     // Finishing a decode window does not resume a paused or buffering video.
     sendStatus(session.phase, null, session);
     return;
@@ -410,7 +411,6 @@ async function pumpSegments(session: Session): Promise<void> {
   const maxSegments = Math.max(1, lastVideoPlaybackRate) > 1.5 ? 3 : MAX_SEGMENTS_PER_WINDOW;
   const references = session.index.index.references.slice(session.nextReferenceIndex, session.nextReferenceIndex + maxSegments);
   if (references.length === 0) {
-    ensureWorker().postMessage({type: 'end-cmaf', generation: session.audioGeneration} satisfies WorkerCommand);
     return;
   }
   const decoderWorker = ensureWorker();
@@ -454,6 +454,9 @@ async function pumpSegments(session: Session): Promise<void> {
       if (!isCurrentSession(session)) return;
       session.nextReferenceIndex += 1;
       session.windowEndSamples = Math.max(session.windowEndSamples, reference.ptsSamples + reference.durationSamples);
+    }
+    if (session.nextReferenceIndex === session.index.index.references.length) {
+      decoderWorker.postMessage({type: 'end-cmaf', generation: session.audioGeneration} satisfies WorkerCommand);
     }
     session.stage = 'waiting-for-joc-profile';
     if ((latestDecoderStatus?.decodedAccessUnits ?? 0) === 0) {

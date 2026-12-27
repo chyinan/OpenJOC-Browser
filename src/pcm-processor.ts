@@ -288,6 +288,13 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
       this.silentQuantumCount += 1;
       return null;
     }
+    const remaining = this.timestampedQueue.queuedFrames();
+    if (this.isEndOfStream && remaining === 0) {
+      output.forEach(channel => channel.fill(0));
+      this.silentQuantumCount += 1;
+      this.lastTimestampedReadType = null;
+      return null;
+    }
     while (this.wsola.bufferedOutputFrames() < frameCount) {
       const maxFrames = Math.min(this.wsolaTransferBuffer.length / 2, this.wsola.availableInputCapacityFrames());
       if (maxFrames > 0) {
@@ -297,13 +304,26 @@ class OpenJocPcmProcessor extends AudioWorkletProcessor {
           this.previewFrames += this.wsola.pushInterleaved(this.wsolaTransferBuffer, pulled, pts);
         }
         this.wsola.synthesize(this.playbackRate, frameCount);
-        if (pulled === 0) break;
+        if (pulled === 0) {
+          // Complete the final analysis window without committing synthetic media.
+          if (this.isEndOfStream && this.previewFrames >= remaining && this.wsola.bufferedOutputFrames() < frameCount) {
+            this.wsolaTransferBuffer.fill(0);
+            const pts = (this.timestampedQueue.currentMediaSamples() ?? 0) + this.previewFrames;
+            this.wsola.pushInterleaved(this.wsolaTransferBuffer, maxFrames, pts);
+            this.wsola.synthesize(this.playbackRate, frameCount);
+          }
+          break;
+        }
       } else {
         this.wsola.synthesize(this.playbackRate, frameCount);
         break;
       }
     }
-    const written = this.wsola.readPlanar(output, this.playbackRate);
+    let written = this.wsola.readPlanar(output, this.playbackRate);
+    if (this.isEndOfStream) {
+      written = Math.min(written, Math.ceil((remaining - this.fractionalFrames) / this.playbackRate));
+      if (written < frameCount) output.forEach(channel => channel.fill(0, written));
+    }
     const exact = written * this.playbackRate + this.fractionalFrames;
     const frames = Math.floor(exact);
     this.fractionalFrames = exact - frames;

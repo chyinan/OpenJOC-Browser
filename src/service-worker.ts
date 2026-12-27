@@ -140,7 +140,7 @@ function recoverLegacyOffscreen(tabId: number): void {
 }
 
 async function sendToOffscreen(message: RuntimeMessage): Promise<void> {
-  if (message.type === 'start') {
+  if (message.target === 'offscreen' && message.type === 'start') {
     await ensureOffscreenDocument(message.requestId);
     const owner = sessions.get(message.tabId);
     if (!owner?.started || owner.requestId !== message.requestId || owner.generation !== message.generation) return;

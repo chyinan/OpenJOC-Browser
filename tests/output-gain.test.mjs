@@ -342,3 +342,26 @@ test('stereo-linked stretching keeps the broadband interaural delay peak', async
     assert.ok(peak > 0.98);
   }
 });
+
+test('short terminal PCM drains at variable rate without a full WSOLA window', async () => {
+  const {Processor} = await processorWithConstantPcm();
+  for (const playbackRate of [0.5, 1.5, 3]) {
+    const p = new Processor();
+    const send = (type, props = {}) => p.port.onmessage({data: {type, generation: 1, ...props}});
+    send('reset');
+    send('arm');
+    send('clock', {mediaTimeSamples: 0, paused: false, buffering: false, playbackRate});
+    send('pcm', {ptsSamples: 0, sequence: 1, buffer: new Float32Array(768 * 2).fill(0.5).buffer});
+    send('end');
+    const quantum = () => {
+      const left = new Float32Array(128);
+      p.process([], [[left, new Float32Array(128)]]);
+      return left;
+    };
+    assert.ok(quantum()[64] > 0.2);
+    for (let n = 1; n < 768 / playbackRate / 128; n++) quantum();
+    assert.equal(p.timestampedQueue.queuedAudioMs(), 0);
+    quantum();
+    assert.ok(quantum().every(v => v === 0));
+  }
+});

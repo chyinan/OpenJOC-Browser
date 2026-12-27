@@ -165,6 +165,10 @@ export class TimestampedPcmQueue {
     this.underruns += 1;
   }
 
+  public queuedFrames(): number {
+    return this.queuedSamples;
+  }
+
   public queuedAudioMs(): number {
     return this.queuedSamples * 1000 / this.sampleRate;
   }
