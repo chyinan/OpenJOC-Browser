@@ -67,7 +67,7 @@ See [installation](docs/installation.md) for permission details and limitations.
 
 ## Use it on Bilibili
 
-1. Open a supported standard Bilibili VOD page.
+1. Open a supported standard Bilibili VOD page or a favorites/Watch Later playback page under `/list/*` with an explicit `bvid` or numeric `oid` identifying the current item. The extension waits for an explicit item ID on bare list URLs rather than guessing the current audio from preloaded requests.
 2. Wait for the OpenJOC panel to report that a JOC stream is detected.
 3. Choose **启用 OpenJOC**.
 4. Select **Stereo (Speakers)** or **Binaural (Headphones)** under **输出方式**.
@@ -202,7 +202,7 @@ Bilibili 页面
 
 ## 在 Bilibili 上使用
 
-1. 打开受支持的标准 Bilibili 视频点播页面。
+1. 打开受支持的标准 Bilibili 视频点播页面，或 `/list/*` 下带有当前视频 `bvid` 或数字 `oid` 的收藏夹/稍后再看播放页面。不含明确视频 ID 的列表 URL 会等待该 ID 出现，不会根据预加载请求猜测当前音轨。
 2. 等待 OpenJOC 面板报告检测到 JOC 流。
 3. 选择 **启用 OpenJOC**。
 4. 在 **输出方式** 下选择 **Stereo (Speakers)** 或 **Binaural (Headphones)**。

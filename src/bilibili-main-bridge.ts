@@ -235,7 +235,9 @@ function pageRouteKey(): string {
   const pathname = url.pathname.replace(/\/+$/, '');
   const part = url.searchParams.get('p') ?? '1';
   if (pathname.startsWith('/list/')) {
-    return `${pathname}:v=${routeVideoFromUrl(url) ?? ''}:p=${part}`;
+    const video = routeVideoFromUrl(url);
+    const aid = video === null ? null : routeVideoAid(video);
+    return `${pathname}:v=${aid === null ? (video ?? '') : `av${aid}`}:p=${part}`;
   }
   return `${pathname}:p=${part}`;
 }
@@ -285,13 +287,17 @@ function seasonEpisodeState(
   return null;
 }
 
-function requestIdentityForRoute(routeVideo: string | null, knownFirstPartCid: string | null = null, allowBareRoute = false): MainBridgePageState | null {
-  if (routeVideo === null && !allowBareRoute) return null;
+function routeVideoAid(routeVideo: string): string | null {
+  return routeVideo.toLowerCase().startsWith('av') ? routeVideo.slice(2) : bvToAid(routeVideo);
+}
+
+function requestIdentityForRoute(routeVideo: string | null, knownFirstPartCid: string | null = null): MainBridgePageState | null {
+  if (routeVideo === null) return null;
   performance.getEntriesByType('resource').forEach((resource) => rememberManifestResource(resource.name));
   const currentRouteKey = pageRouteKey();
   const currentPart = new URL(location.href).searchParams.get('p') ?? '1';
   const currentPartNumber = Number(currentPart);
-  const routeAid = routeVideo === null ? null : (routeVideo.toLowerCase().startsWith('av') ? routeVideo.slice(2) : bvToAid(routeVideo));
+  const routeAid = routeVideoAid(routeVideo);
   for (const entry of observedManifestResources.slice().reverse()) {
     try {
       const url = new URL(entry.url);
@@ -301,25 +307,23 @@ function requestIdentityForRoute(routeVideo: string | null, knownFirstPartCid: s
       const rawAid = url.searchParams.get('avid') ?? url.searchParams.get('aid');
       const cid = url.searchParams.get('cid');
       if (!nonEmptyString(cid)) continue;
-      if (routeVideo === null) {
-        if (entry.observedRouteKey !== currentRouteKey) continue;
-      } else {
-        const matchesBvid = nonEmptyString(rawBvid) && rawBvid === routeVideo;
-        const matchesAid = nonEmptyString(rawAid) && (routeVideo.toLowerCase() === `av${rawAid}` || (rawBvid === null && routeAid === rawAid));
-        const matchesConvertedBvid = nonEmptyString(rawBvid) && routeAid !== null && bvToAid(rawBvid) === routeAid;
-        if (!matchesBvid && !matchesAid && !matchesConvertedBvid) continue;
-        if (resourcePart === null) {
-          if (knownFirstPartCid !== null && Number.isSafeInteger(currentPartNumber) && currentPartNumber > 1 && cid === knownFirstPartCid) {
-            continue;
-          }
-          const associatedVideo = entry.claimedRouteVideo ?? entry.observedRouteVideo;
-          const associatedRouteKey = entry.claimedRouteKey ?? entry.observedRouteKey;
-          if (associatedVideo === routeVideo && associatedRouteKey !== currentRouteKey) continue;
+      const matchesBvid = nonEmptyString(rawBvid) && rawBvid === routeVideo;
+      const matchesAid = nonEmptyString(rawAid) && (routeVideo.toLowerCase() === `av${rawAid}` || (rawBvid === null && routeAid === rawAid));
+      const matchesConvertedBvid = nonEmptyString(rawBvid) && routeAid !== null && bvToAid(rawBvid) === routeAid;
+      if (!matchesBvid && !matchesAid && !matchesConvertedBvid) continue;
+      if (resourcePart === null) {
+        if (knownFirstPartCid !== null && Number.isSafeInteger(currentPartNumber) && currentPartNumber > 1 && cid === knownFirstPartCid) {
+          continue;
         }
+        const associatedVideo = entry.claimedRouteVideo ?? entry.observedRouteVideo;
+        const associatedRouteKey = entry.claimedRouteKey ?? entry.observedRouteKey;
+        // The same video can appear as an AV or BV ID in successive list URLs.
+        const associatedAid = associatedVideo === null ? null : routeVideoAid(associatedVideo);
+        const sameVideo = associatedVideo === routeVideo || (routeAid !== null && associatedAid === routeAid);
+        if (sameVideo && associatedRouteKey !== currentRouteKey) continue;
       }
-      const bvid = nonEmptyString(rawBvid) ? rawBvid : (routeVideo ?? (nonEmptyString(rawAid) ? `av${rawAid}` : null));
-      const aid = nonEmptyString(rawAid) ? rawAid : (routeAid ?? (nonEmptyString(rawBvid) ? bvToAid(rawBvid) : null) ?? bvid);
-      if (bvid === null || aid === null) continue;
+      const bvid = nonEmptyString(rawBvid) ? rawBvid : routeVideo;
+      const aid = nonEmptyString(rawAid) ? rawAid : (routeAid ?? bvid);
       const identity = {bvid, aid, cid};
       if (isCurrentManifestUrl(entry.url, identity)) return identity;
     } catch {
@@ -339,16 +343,16 @@ function pageState(): MainBridgePageState | null {
   const routeVideo = routeVideoFromUrl(pageUrl);
   const part = Number(pageUrl.searchParams.get('p') ?? '1');
   if (!Number.isSafeInteger(part) || part < 1) return null;
-  const isBareListRoute = pageUrl.pathname.startsWith('/list/') && routeVideo === null;
-  if (!routeMatchesVideo(routeVideo, bvid, aid) && !(isBareListRoute && bvid !== null && aid !== null)) {
-    return seasonEpisodeState(root, videoData, routeVideo, part) ?? requestIdentityForRoute(routeVideo, null, isBareListRoute);
+  // A list URL without an item ID cannot distinguish player changes from
+  // stale bootstrap state or prefetched playurl requests.
+  if (!routeMatchesVideo(routeVideo, bvid, aid)) {
+    return seasonEpisodeState(root, videoData, routeVideo, part) ?? requestIdentityForRoute(routeVideo);
   }
   const selectedPage = record(arrayValue(property(videoData, 'pages'))[part - 1]);
   const firstPartCid = identifierValue(property(videoData, 'cid'), property(root, 'cid'));
-  if (part > 1 && identifierValue(property(selectedPage, 'cid'), null) === null) return requestIdentityForRoute(routeVideo ?? bvid, firstPartCid);
+  if (part > 1 && identifierValue(property(selectedPage, 'cid'), null) === null) return requestIdentityForRoute(routeVideo, firstPartCid);
   const cid = identifierValue(property(selectedPage, 'cid'), firstPartCid);
-  if (bvid !== null && aid !== null && cid !== null) return {bvid, aid, cid};
-  return isBareListRoute ? requestIdentityForRoute(null, null, true) : null;
+  return bvid !== null && aid !== null && cid !== null ? {bvid, aid, cid} : null;
 }
 
 function pagePlayinfo(): unknown {
