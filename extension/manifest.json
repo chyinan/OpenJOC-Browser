@@ -31,13 +31,13 @@
   ],
   "content_scripts": [
     {
-      "matches": ["https://www.bilibili.com/video/*"],
+      "matches": ["https://www.bilibili.com/video/*", "https://www.bilibili.com/list/*"],
       "js": ["bilibili-main-bridge.js", "bilibili-audio-controls.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://www.bilibili.com/video/*"],
+      "matches": ["https://www.bilibili.com/video/*", "https://www.bilibili.com/list/*"],
       "js": ["bilibili-content.bundle.js"],
       "run_at": "document_idle",
       "world": "ISOLATED"

@@ -209,3 +209,23 @@ test('synchronous extension context invalidation cleanly stops timers and releas
   assert.equal(page.requestedStates.at(-1), false);
   assert.ok(page.posted.some(message => message.type === 'release-audio-control'));
 });
+
+test('list pages ignore non-video query updates and switch cleanly when bvid changes', async () => {
+  const sent = [];
+  const base = 'https://www.bilibili.com/list/watchlater?watchlater_cfg=%7B%22viewed%22%3A0%7D&oid=111&bvid=BVA';
+  const page = await createContentPage(base, async (message) => {sent.push(message);});
+  page.sendManifest('A', base);
+  assert.equal(page.requestedStates.at(-1), true);
+
+  page.location.href = 'https://www.bilibili.com/list/watchlater?watchlater_cfg=%7B%22viewed%22%3A1%7D&oid=111&bvid=BVA';
+  page.timers[0]();
+  assert.equal(page.requestedStates.at(-1), true);
+  assert.equal(sent.filter(message => message.type === 'disable').length, 0);
+
+  page.location.href = 'https://www.bilibili.com/list/watchlater?oid=222&bvid=BVB';
+  page.sendManifest('B', 'https://www.bilibili.com/list/watchlater?oid=222&bvid=BVB');
+  assert.equal(sent.filter(message => message.type === 'start' && message.mediaKey.bvid === 'BVB').length, 1);
+  page.timers[0]();
+  assert.equal(page.requestedStates.at(-1), true);
+  assert.equal(sent.filter(message => message.type === 'disable' && message.mediaKey.bvid === 'BVB').length, 0);
+});
