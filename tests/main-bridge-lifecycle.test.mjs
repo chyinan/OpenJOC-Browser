@@ -11,7 +11,7 @@ const playurl = id => `https://api.bilibili.com/x/player/wbi/playurl?bvid=BV${id
 async function createBridge(options = {}) {
   const emitted = [];
   const fetched = [];
-  const location = {href: 'https://www.bilibili.com/video/BVA/'};
+  const location = {href: options.href ?? 'https://www.bilibili.com/video/BVA/'};
   let resources = options.resources ?? [];
   let listener;
   let scan;
@@ -350,14 +350,61 @@ test('list pages (/list/ml* and /list/watchlater) discover playurl manifests and
   assert.equal(wl2?.candidates[0]?.baseUrl, 'https://media.bilivideo.com/list-wl-2.m4s');
 });
 
-test('bare /list/watchlater URL without bvid or oid falls back to observed playurl resource', async () => {
-  const bridge = await createBridge({hasPayload: false});
-  bridge.page.__INITIAL_STATE__ = {};
-  bridge.respondWith(() => new Response(JSON.stringify({data: {dash: {dolby: {audio: [{id: 1, codecs: 'ec-3', baseUrl: 'https://media.bilivideo.com/bare-wl.m4s'}]}}}})));
-  bridge.setHref('https://www.bilibili.com/list/watchlater');
+test('a bare list route does not guess current audio from stale state or recent requests', async () => {
+  for (const state of ['stale', 'empty']) {
+    const bridge = await createBridge({href: 'https://www.bilibili.com/list/watchlater', hasPayload: false});
+    if (state === 'empty') bridge.page.__INITIAL_STATE__ = {};
+    const a = 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=601&avid=170001';
+    const b = 'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1Q541167Qg&cid=602&avid=455017605';
+    bridge.emitResource(a);
+    bridge.emitResource(b);
+    bridge.force();
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, null);
+    assert.equal(bridge.emitted.filter(message => message.type === 'manifest').length, 0);
+    assert.equal(bridge.fetched.length, 0);
+
+    bridge.setHref('https://www.bilibili.com/list/watchlater?bvid=BV17x411w7KC');
+    bridge.force();
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, 'BV17x411w7KC:170001:601');
+    assert.equal(bridge.emitted.filter(message => message.type === 'manifest').at(-1)?.mediaKey.cid, '601');
+  }
+});
+
+test('leaving an explicit list item for a bare list releases the previous identity', async () => {
+  const bridge = await createBridge({href: 'https://www.bilibili.com/list/watchlater?bvid=BV17x411w7KC', hasPayload: false});
   bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=601');
   await new Promise(setImmediate);
-  const bare = bridge.emitted.find(message => message.type === 'manifest' && message.mediaKey.cid === '601');
-  assert.equal(bare?.mediaKey.bvid, 'BV17x411w7KC');
-  assert.equal(bare?.mediaKey.aid, '170001');
+  assert.equal(bridge.debug().pageIdentity, 'BV17x411w7KC:170001:601');
+  bridge.setHref('https://www.bilibili.com/list/watchlater');
+  bridge.force();
+  await new Promise(setImmediate);
+  assert.equal(bridge.debug().pageIdentity, null);
+  assert.equal(bridge.debug().resolvedManifestIdentity, null);
+  assert.equal(bridge.emitted.at(-1)?.type, 'unavailable');
+});
+
+test('equivalent AV/BV list IDs retain the same part but never reuse its CID for another part', async () => {
+  for (const [first, alias] of [['oid=170001', 'bvid=BV17x411w7KC'], ['bvid=BV17x411w7KC', 'oid=170001']]) {
+    const bridge = await createBridge({href: `https://www.bilibili.com/list/watchlater?${first}&p=1`, hasPayload: false});
+    bridge.page.__INITIAL_STATE__ = {};
+    bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=501');
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, 'BV17x411w7KC:170001:501');
+    bridge.setHref(`https://www.bilibili.com/list/watchlater?${alias}&p=1`);
+    bridge.force();
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, 'BV17x411w7KC:170001:501');
+
+    bridge.setHref(`https://www.bilibili.com/list/watchlater?${alias}&p=2`);
+    bridge.force();
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, null);
+    assert.equal(bridge.debug().resolvedManifestIdentity, null);
+    bridge.emitResource('https://api.bilibili.com/x/player/wbi/playurl?bvid=BV17x411w7KC&cid=502');
+    await new Promise(setImmediate);
+    assert.equal(bridge.debug().pageIdentity, 'BV17x411w7KC:170001:502');
+    assert.equal(bridge.emitted.filter(message => message.type === 'manifest').at(-1)?.mediaKey.cid, '502');
+  }
 });
