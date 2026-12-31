@@ -48,13 +48,13 @@ function withSourceWorkspace(run) {
 }
 
 test('standalone defaults and both workflows share the reviewed source manifest', () => {
-  assert.equal(OPENJOC_RELEASE.version, '0.21.1');
-  assert.equal(OPENJOC_RELEASE.ref, 'master');
-  assert.equal(OPENJOC_RELEASE.commit, 'eb8b5f5bd6f2701ba79cb5797ffd9f32c3c7f279');
+  assert.equal(OPENJOC_RELEASE.version, '0.23.0');
+  assert.equal(OPENJOC_RELEASE.ref, 'v0.23.0');
+  assert.equal(OPENJOC_RELEASE.commit, 'de203ad22c22a11e19aa8d99c2a20a1f8711baf9');
   withSourceWorkspace(({invoke}) => {
     const result = invoke({}, false);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {pin: OPENJOC_RELEASE.commit, ref: 'master'});
+    assert.deepEqual(JSON.parse(result.stdout), {pin: OPENJOC_RELEASE.commit, ref: 'v0.23.0'});
     const development = invoke({OPENJOC_SOURCE_REF: 'master'}, false);
     assert.deepEqual(JSON.parse(development.stdout), {pin: null, ref: 'master'});
   });

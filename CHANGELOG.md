@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Playback
+
+- Play at 0.5×–3× without shifting pitch. The two output channels share the WSOLA alignment; seeking and returning to normal speed reset the stretch state, and short final segments drain at end of playback.
+- Keep background playback in sync, rediscover audio after Bilibili SPA navigation, and follow supported CDN redirects. Seeking reuses confirmed CMAF indexes, ignores stale callbacks and smooths audio discontinuities.
+- Remember the minimized overlay. Support favorites and Watch Later playback under `/list/*` when the URL identifies the current video; wait instead of playing another item's preloaded track on ambiguous URLs.
+
+Thanks to [M1zuon](https://github.com/M1zuon) for the playback, navigation and overlay contributions in [#20](https://github.com/chyinan/OpenJOC-Browser/pull/20)–[#24](https://github.com/chyinan/OpenJOC-Browser/pull/24).
+
+### Decoder
+
+- Build the packaged WebAssembly decoder from the exact [OpenJOC v0.23.0](https://github.com/chyinan/OpenJOC/releases/tag/v0.23.0) commit (`de203ad22c22a11e19aa8d99c2a20a1f8711baf9`). Stereo and binaural remain the Browser's output modes; both bundled HRTFs and local custom SOFA remain available. Native AVX performance gains are not claimed for WASM.
+
 ## [0.2.2] - 2026-12-12
 
 ### Changed
