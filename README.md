@@ -85,11 +85,11 @@ See [usage](docs/usage.md) and [diagnostics](docs/diagnostics.md).
 The current implementation targets:
 
 - Microsoft Edge and Google Chrome on Chromium's extension platform.
-- Standard Bilibili VOD pages.
-- 48 kHz, two-channel output and 1.0x playback.
+- Standard Bilibili VOD pages and supported favorites/Watch Later list playback with an explicit video ID.
+- 48 kHz, two-channel output with pitch-preserving playback at 0.5×–3×.
 - Unencrypted, browser-fetchable E-AC-3 JOC CMAF representations.
 
-Safari, Firefox, DRM/encrypted representations, other Bilibili player classes, non-1.0x playback, head tracking, and virtual 9.1.6 are not part of this release. Custom SOFA import is supported for compatible local files. Bilibili availability can vary by account, region, content, and session entitlement. A page title or ordinary E-AC-3 label is not treated as proof of JOC; in-band OpenJOC confirmation is required.
+Safari, Firefox, DRM/encrypted representations, other Bilibili player classes, playback rates outside 0.5×–3×, head tracking, and virtual 9.1.6 are not part of this release. Custom SOFA import is supported for compatible local files. Bilibili availability can vary by account, region, content, and session entitlement. A page title or ordinary E-AC-3 label is not treated as proof of JOC; in-band OpenJOC confirmation is required.
 
 This project does not claim parity with a platform Dolby renderer, identical native Dolby/Apple binaural behavior, lossless reproduction of an authored master, or certification/endorsement by Dolby Laboratories.
 
@@ -101,7 +101,7 @@ Media requests go to Bilibili endpoints needed for the selected session. Signed 
 
 ## Build from source
 
-Prerequisites are Git, Node.js 24.15.0, npm, Rust 1.89 or newer, and the `wasm32-unknown-unknown` Rust target. The build prefers `OPENJOC_ROOT` or a neighboring OpenJOC checkout without forcing an older revision; a standalone build uses the reviewed OpenJOC 0.21.1 development commit in `scripts/openjoc-source.json` and records its exact commit in `openjoc-build-info.json`. Set `OPENJOC_SOURCE_PIN` to a full 40-hex commit SHA to select another exact commit, or explicitly set `OPENJOC_SOURCE_REF` for a development ref. An explicit pin bypasses a neighboring checkout and is checked against `OPENJOC_ROOT` when both are supplied.
+Prerequisites are Git, Node.js 24.15.0, npm, Rust 1.89 or newer, and the `wasm32-unknown-unknown` Rust target. The build prefers `OPENJOC_ROOT` or a neighboring OpenJOC checkout without forcing an older revision; a standalone build uses the exact commit of the OpenJOC v0.23.0 release in `scripts/openjoc-source.json` and records its exact commit in `openjoc-build-info.json`. Set `OPENJOC_SOURCE_PIN` to a full 40-hex commit SHA to select another exact commit, or explicitly set `OPENJOC_SOURCE_REF` for a development ref. An explicit pin bypasses a neighboring checkout and is checked against `OPENJOC_ROOT` when both are supplied.
 
 ```powershell
 npm ci
@@ -220,11 +220,11 @@ Bilibili 页面
 当前实现面向以下范围：
 
 - Chromium 扩展平台上的 Microsoft Edge 和 Google Chrome；
-- 标准 Bilibili 视频点播页面；
-- 48 kHz、双声道输出和 1.0 倍速播放；
+- 标准 Bilibili 视频点播页面，以及带明确视频 ID 的收藏夹和稍后再看列表播放页面；
+- 48 kHz 双声道输出，支持 0.5 至 3 倍速保音调播放；
 - 浏览器可以请求、且未加密的 E-AC-3 JOC CMAF 表示。
 
-Safari、Firefox、DRM/加密表示、其他 Bilibili 播放器类型、非 1.0 倍速播放、头部跟踪以及虚拟 9.1.6 不属于此版本。Bilibili 的可用性可能因账号、地区、内容和会话权限而异。页面标题或普通 E-AC-3 标签不能证明存在 JOC，必须经过 OpenJOC 的带内确认。
+Safari、Firefox、DRM/加密表示、其他 Bilibili 播放器类型、0.5 至 3 倍以外的播放速度、头部跟踪以及虚拟 9.1.6 不属于此版本。Bilibili 的可用性可能因账号、地区、内容和会话权限而异。页面标题或普通 E-AC-3 标签不能证明存在 JOC，必须经过 OpenJOC 的带内确认。
 
 本项目不声称与平台 Dolby 渲染器具有等价结果，不声称与原生 Dolby/Apple 双耳行为完全一致，不声称能够无损还原创作母版，也不代表 Dolby Laboratories 的认证或认可。
 
@@ -236,7 +236,7 @@ Safari、Firefox、DRM/加密表示、其他 Bilibili 播放器类型、非 1.0 
 
 ## 从源代码构建
 
-前置条件：Git、Node.js 24.15.0、npm、Rust 1.89 或更高版本，以及 `wasm32-unknown-unknown` Rust 目标。构建优先使用 `OPENJOC_ROOT` 或相邻的 OpenJOC 检出，不会强制绑定较旧版本；独立构建默认采用 `scripts/openjoc-source.json` 中的 OpenJOC 0.21.1 开发版精确提交，并在 `openjoc-build-info.json` 中记录精确提交。可用完整的 40 位十六进制 `OPENJOC_SOURCE_PIN` 选择其他精确提交，或显式设置 `OPENJOC_SOURCE_REF` 测试开发分支。显式 pin 不会被相邻检出覆盖；同时设置 `OPENJOC_ROOT` 时会校验其提交。
+前置条件：Git、Node.js 24.15.0、npm、Rust 1.89 或更高版本，以及 `wasm32-unknown-unknown` Rust 目标。构建优先使用 `OPENJOC_ROOT` 或相邻的 OpenJOC 检出，不会强制绑定较旧版本；独立构建默认采用 `scripts/openjoc-source.json` 中的 OpenJOC v0.23.0 正式版的精确提交，并在 `openjoc-build-info.json` 中记录精确提交。可用完整的 40 位十六进制 `OPENJOC_SOURCE_PIN` 选择其他精确提交，或显式设置 `OPENJOC_SOURCE_REF` 测试开发分支。显式 pin 不会被相邻检出覆盖；同时设置 `OPENJOC_ROOT` 时会校验其提交。
 
 ```powershell
 npm ci
